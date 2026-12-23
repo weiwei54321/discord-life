@@ -846,3 +846,18 @@ async def test_commands_and_forget_all(db, clock):
     j = inter(3)
     await cmd(bot, "remind", "list").callback(j)
     assert "名單" in j.response.sent[0][0]
+
+
+def test_english_weekdays_and_words_that_look_like_clocks():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from companion.reminders import parse_when
+    now = datetime(2026, 12, 22, 14, 0, tzinfo=ZoneInfo("Asia/Taipei"))          # 週二
+    at = lambda t: (parse_when(t, now).at or None) and parse_when(t, now).at.strftime("%m-%d %H:%M")
+    assert at("remind me on friday at 10am to call the bank") == "12-25 10:00"
+    assert at("next monday 9am remind me") == "12-28 09:00"
+    assert at("this tuesday 5pm") == "12-22 17:00"
+    assert at("the sun is out, remind me in 2 hours") == "12-22 16:00"       # sun 不是 sunday
+    assert at("我買了三點水的字帖 提醒我練字") is None
+    assert at("兩點一線 提醒我") is None
+    assert at("明天三點提醒我") == "12-23 15:00" and at("三點半叫我") == "12-22 15:30"

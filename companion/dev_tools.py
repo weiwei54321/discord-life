@@ -72,9 +72,17 @@ def search_events(ctx, char, query: str, limit: int = 25) -> list[tuple[str, str
 
 async def force_event(ctx, char, event_id: str, hours: float = 2.0) -> str:
     """讓一件事現在就發生（持續 hours 小時）。交集會同時加到每個參與的角色身上。"""
-    ev = next((e for e in _known_events(ctx, char) if str(e["id"]) == event_id), None)
-    if ev is None:
-        return "找不到這個事件，請從清單裡選。"
+    known = _known_events(ctx, char)
+    ev = next((e for e in known if str(e["id"]) == event_id), None)
+    if ev is None:          # 自動完成選單沒跳出來時，直接打關鍵字也行
+        hits = search_events(ctx, char, event_id, limit=10)
+        if len(hits) == 1:
+            ev = next(e for e in known if str(e["id"]) == hits[0][0])
+        elif hits:
+            return "符合的有好幾個，把想要的那個英文代號貼進 event 再試一次：\n" + "\n".join(
+                f"`{i}` {t}" for i, t in hits)
+        else:
+            return "找不到這個事件。可以打中文關鍵字（例如「颱風」「晚餐」）或英文代號。"
     people = {c: ctx.characters[c] for c in ev["texts"] if c in ctx.characters} if "texts" in ev else {char.id: char}
     now = ctx.clock.now()
     for cid, ch in people.items():
@@ -111,6 +119,39 @@ def weather_text(ctx) -> str:
     from companion.state.weather import KINDS
     hit = [k for k in KINDS if wx.matches(k, now)]
     lines.append("現在會發生的天氣事件類型：" + ("、".join(hit) or "無"))
+    return "\n".join(lines)
+
+
+async def weather_full(ctx, uid: int) -> str:
+    """角色這邊的天氣，加上這個人自己設定的城市。"""
+    out = [weather_text(ctx)]
+    raw = await ctx.db.fetchone("SELECT value FROM kv WHERE key=?", (f"city:{uid}",))
+    if raw:
+        city = json.loads(raw["value"])
+        pool = getattr(ctx, "weather_pool", None)
+        wx = await pool.get(city["lat"], city["lon"], city.get("name", "")) if pool is not None else None
+        out.append(f"\n你設定的城市：{city.get('label') or city.get('name')}")
+        out.append((wx.describe(ctx.clock.now()).replace("你那邊", "那邊", 1) if wx else "") or "還抓不到那邊的天氣。")
+    else:
+        out.append("\n你沒設定城市（/settings city），帶傘照角色這邊的天氣猜。")
+    return "\n".join(out)
+
+
+def news_text(ctx, char) -> str:
+    news = getattr(ctx, "news", None)
+    if news is None:
+        return "新聞沒有開（config.yaml 的 news.enabled）。"
+    if not news.fetched_at:
+        return "還沒抓到新聞（剛開機，或連不上新聞來源）。"
+    from companion.state.news import light
+    items = news.headlines(news.max_items)
+    if not items:
+        return "新聞資料太舊，先當作沒看新聞。"
+    ds = datetime.fromtimestamp(ctx.clock.now(), _tz(char)).date().isoformat()
+    seen = news.seen_today(char, ds, char.get("interests") or [])
+    lines = [f"更新：<t:{int(news.fetched_at)}:R>，共 {len(items)} 則（☕ = 輕鬆、可以拿來閒聊）"]
+    lines += [f"{'☕' if light(it) else '・'} {it['title']}" for it in items]
+    lines.append(f"\n{char.get('name', char.id)}今天看到的：" + (f"「{seen['title']}」" if seen else "今天沒滑到（或沒有輕鬆的新聞）"))
     return "\n".join(lines)
 
 

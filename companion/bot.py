@@ -13,6 +13,18 @@ from companion.vision import CUSTOM_EMOJI_RE
 
 log = logging.getLogger("companion.bot")
 
+
+class _DropExpiredAutocomplete(logging.Filter):
+    """自動完成超過 3 秒沒回，Discord 就作廢那一次（錯誤碼 10062）。使用者多打一個字就會再來一次，不用印整串錯誤。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        exc = record.exc_info[1] if record.exc_info else None
+        return not (str(record.msg).startswith("Ignoring exception in autocomplete")
+                    and getattr(exc, "code", None) == 10062)
+
+
+logging.getLogger("discord.app_commands.tree").addFilter(_DropExpiredAutocomplete())
+
 PRESENCE_STATUS = {
     "online": discord.Status.online,
     "idle": discord.Status.idle,
@@ -28,9 +40,17 @@ def strip_bot_mention(content: str, bot_id: int | None) -> str:
     return re.sub(rf"<@!?{bot_id}>", "", content).strip()
 
 
-def alias_hit(content: str, names: list[str]) -> bool:
+def alias_hit(content: str, names: list[str], ignore=()) -> bool:
+    """內文有沒有叫到名字。ignore 是剛好含有名字、但不是在叫人的詞（「下小雨」「持之以恆」）。"""
     low = content.lower()
+    for w in ignore or ():
+        if w:
+            low = low.replace(str(w).lower(), "\x00")
     return any(n and n.lower() in low for n in names)
+
+
+def name_hit(content: str, char: Obj) -> bool:
+    return alias_hit(content, character_names(char), char.get("name_false_hits") or [])
 
 
 def character_names(char: Obj) -> list[str]:
@@ -44,7 +64,7 @@ def character_names(char: Obj) -> list[str]:
 
 
 def detect_mentioned(*, is_dm: bool, content: str, bot_id: int | None, mention_ids: list[int],
-                     reply_author_id: int | None, names: list[str]) -> bool:
+                     reply_author_id: int | None, names: list[str], ignore=()) -> bool:
     """被 @、回覆 bot 的訊息、內文叫到名字/別名，或是 DM。"""
     if is_dm:
         return True
@@ -52,7 +72,7 @@ def detect_mentioned(*, is_dm: bool, content: str, bot_id: int | None, mention_i
         return True
     if bot_id is not None and reply_author_id == bot_id:
         return True
-    return alias_hit(content, names)
+    return alias_hit(content, names, ignore)
 
 
 MAX_MEDIA = 8
@@ -556,8 +576,9 @@ class CharacterBot(discord.Client):
         for i in [*(m.id for m in getattr(message, "mentions", [])), reply_author_id]:
             if ids.get(i) and ids[i] != self.char_id:
                 return ids[i]
+        online = set(ids.values())          # 只算真的有上線的角色：沒開的角色被提到，不會有人回，也不該讓人吃醋
         for cid, c in (getattr(self.ctx, "characters", None) or {}).items():
-            if cid != self.char_id and alias_hit(content, character_names(c)):
+            if cid != self.char_id and cid in online and name_hit(content, c):
                 return cid
         return ""
 
@@ -573,7 +594,8 @@ class CharacterBot(discord.Client):
         mentioned = detect_mentioned(
             is_dm=is_dm, content=content, bot_id=me,
             mention_ids=[m.id for m in getattr(message, "mentions", [])],
-            reply_author_id=reply_author, names=character_names(self.char))
+            reply_author_id=reply_author, names=character_names(self.char),
+            ignore=self.char.get("name_false_hits") or [])
         return Msg(
             talking_to="" if is_dm or mentioned else self._talking_to(message, content, reply_author),
             discord_id=message.id, channel_id=message.channel.id, guild_id=guild_id,

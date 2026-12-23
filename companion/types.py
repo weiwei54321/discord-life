@@ -200,4 +200,6 @@ class AppContext:
     special_days: Any = None  # companion.state.calendar.SpecialDays（可為 None）
     tension: Any = None       # companion.state.quarrel.TensionEngine（可為 None）
     weather: Any = None       # companion.state.weather.Weather（可為 None）
+    weather_pool: Any = None  # companion.state.weather.WeatherPool：使用者自己設定的城市（可為 None）
+    news: Any = None          # companion.state.news.News（可為 None）
     bot_ids: dict[int, str] = field(default_factory=dict)   # Discord bot 帳號 id → 角色 id（連上線後才有）

@@ -89,7 +89,7 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
             rel_desc = self.ctx.rel.describe(char, rel)
         except Exception:
             log.debug("rel.describe unavailable", exc_info=True)
-        state_desc = "\n".join(x for x in (self._weather_line(), state_desc) if x)
+        state_desc = "\n".join(x for x in (self._weather_line(), self._news_line(char), state_desc) if x)
         return state_desc, rel_desc
 
     async def _user_settings(self, user_id: int) -> dict:
@@ -179,6 +179,15 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
             keep.append(h)
         keep.reverse()
         return keep
+
+    def _pyeval_users_ok(self, history: list[dict], batch: list[Msg]) -> bool:
+        """pyeval 只給 owner 和 config pyeval.allow_users 裡的人；這一輪看得到的每個人都要在名單上。"""
+        reg = _mod("companion.tools.registry")
+        allow = {int(x) for x in (reg._cfgd(self.cfg, "pyeval").get("allow_users") or [])}
+        ids = {m.author_id for m in batch}
+        ids |= {h["author_id"] for h in history if h.get("role") != "assistant" and h.get("author_id") is not None}
+        is_owner = getattr(self.ctx.access, "is_owner", lambda _i: False)
+        return bool(ids) and all(is_owner(i) or int(i) in allow for i in ids)
 
     def _tool_allowed(self, history: list[dict], batch: list[Msg]) -> bool:
         access = self.ctx.access
@@ -552,8 +561,9 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
         except Exception:
             events = []
         state_desc, rel_desc = await self._describe(char, state, rel)
-        if not in_guild:       # 心事只在私訊裡存在；伺服器的提示詞完全不會出現
-            rel_desc = "\n".join(x for x in (rel_desc, await self._secret_context(char, uid, rel)) if x)
+        if not in_guild:       # 心事、對方的城市只在私訊裡存在；伺服器的提示詞完全不會出現
+            rel_desc = "\n".join(x for x in (rel_desc, await self._secret_context(char, uid, rel),
+                                              await self._user_weather_line(uid)) if x)
         now_local = clock.local(self._tz(char))
         forced = "short" if mode in ("chime", "wake") else None
         plan = self.choose_plan(appraisal, batch_text, state, rng, forced)
@@ -586,7 +596,12 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
         elif mode != "chime":
             hints += await self._reminder_context(char, uid, last, settings, batch_text)
         tool_names = self._tool_names(appraisal, batch, mode)
+        if "pyeval" in tool_names and not self._pyeval_users_ok(history, batch):
+            tool_names = set(tool_names) - {"pyeval"}
         tools_on = bool(tool_names and self._tool_allowed(history, batch))
+        news_hint = self._news_hint(batch_text)
+        if news_hint:
+            hints.append(news_hint)
         life_hints, life_meta = await self._life_hints(
             char, uid, rel, state, activity, appraisal, batch_text, mode=mode, in_guild=in_guild, scope=scope,
             now_local=now_local, busy=reminding or tools_on, turns=len(history))
@@ -848,7 +863,8 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
         except Exception:
             events = []
         state_desc, rel_desc = await self._describe(char, state, rel)
-        rel_desc = "\n".join(x for x in (rel_desc, await self._secret_context(char, user_id, rel)) if x)
+        rel_desc = "\n".join(x for x in (rel_desc, await self._secret_context(char, user_id, rel),
+                                          await self._user_weather_line(user_id)) if x)
         now_local = clock.local(self._tz(char))
         hints = [KIND_HINTS.get(kind, KIND_HINTS["miss_you"]), "這是你主動傳的訊息，對方沒有剛說話；不要提到這是提示或任務。"]
         plan = "short"

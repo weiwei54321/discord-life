@@ -544,3 +544,268 @@ async def test_dev_commands_are_owner_only(logged):
     i = inter(1)
     await cmd(bot, "debug", "weather").callback(i)
     assert "沒有開" in i.response.sent[0][0] and i.response.sent[0][1] is True
+
+
+# ================================================================ 實際部署後發現的問題
+@pytest.mark.asyncio
+async def test_forced_wind_down_still_fires_on_a_question(db, clock):
+    ctx, c = await wind_ctx(db, clock, r=0.99)
+    ctx.pipeline.force_life("c1", 1, "wind_down")
+    p = (await say(ctx, c, "你在幹嘛？", "在畫圖 等等要去洗澡了"))[1]
+    assert "先簡單回答對方剛剛問的" in p and "不用硬找新話題" in p
+
+
+@pytest.mark.asyncio
+async def test_forced_trigger_fires_on_wake_and_late_replies(db, clock):
+    ctx, c = await wind_ctx(db, clock, r=0.99)
+    for i, mode in enumerate(("wake", "late"), 1):
+        ctx.pipeline.force_life("c1", 1, "care")
+        ctx.llm.replies, ctx.llm.appraisals = ["早"], [appraisal_json()]
+        n = len(ctx.llm.calls)
+        await ctx.pipeline._respond(c, [dm_msg(i, "早安", created=clock.now())], FakeSender(), mode=mode, log_user=True)
+        p = [x for x in ctx.llm.calls[n:] if x["purpose"] == "chat"][0]["messages"][0]["content"]
+        assert "太常找你" in p, mode
+    ctx.llm.replies, ctx.llm.appraisals = ["早"], [appraisal_json()]
+    ctx.pipeline.__dict__.pop("_life_force", None)
+    n = len(ctx.llm.calls)
+    ctx.rng.random = lambda: 0.0                                              # 沒有開發者觸發時：睡醒回的那則不做
+    await ctx.pipeline._respond(c, [dm_msg(9, "嗯", created=clock.now())], FakeSender(), mode="wake", log_user=True)
+    p = [x for x in ctx.llm.calls[n:] if x["purpose"] == "chat"][0]["messages"][0]["content"]
+    assert "不用硬找新話題" not in p and "太常找你" not in p
+
+
+@pytest.mark.asyncio
+async def test_forced_trigger_waits_instead_of_vanishing(db, clock):
+    ctx, c = await wind_ctx(db, clock, r=0.99)
+    ctx.pipeline.force_life("c1", 1, "wind_down")
+    await say(ctx, c, "嗯", "怎麼了", user_emotion="低落")
+    assert "life_trigger_waiting" in await decisions(db) and ctx.pipeline._forced_life("c1", 1) == "wind_down"
+    assert "不用硬找新話題" in (await say(ctx, c, "沒事啦", "好喔 那我先去吃飯", 2))[1]
+
+
+@pytest.mark.asyncio
+async def test_dev_event_accepts_keywords(db, clock):
+    clock.t = ts(2026, 12, 22, 21)
+    ctx = make_ctx(db, clock, arcs=False)
+    ctx.sched._library = [{"id": "typhoon", "text": "颱風來了", "prob": 0.0}, {"id": "typhoon_off", "text": "放颱風假", "prob": 0.0},
+                          {"id": "cold", "text": "感冒了", "prob": 0.0}]
+    ctx.sched._crossovers = []
+    c = make_char()
+    ctx.characters = {"c1": c}
+    assert "發生了" in await dt.force_event(ctx, c, "感冒") and await ctx.sched.today_events(c) == ["感冒了"]
+    out = await dt.force_event(ctx, c, "颱風")
+    assert "`typhoon`" in out and "`typhoon_off`" in out and "好幾個" in out
+    assert "找不到" in await dt.force_event(ctx, c, "火星")
+
+
+def test_only_expired_autocomplete_errors_are_dropped():
+    import logging
+    from companion.bot import _DropExpiredAutocomplete
+
+    class Gone(Exception):
+        code = 10062
+
+    f = _DropExpiredAutocomplete()
+
+    def rec(msg, exc):
+        return logging.LogRecord("discord.app_commands.tree", logging.ERROR, "", 0, msg, (), (type(exc), exc, None))
+    assert not f.filter(rec("Ignoring exception in autocomplete for %r", Gone()))
+    assert f.filter(rec("Ignoring exception in autocomplete for %r", ValueError("bug")))     # 真的出錯照樣印
+    assert f.filter(rec("Ignoring exception in command %r", Gone()))
+
+
+# ================================================================ 名字誤判、沒上線的角色
+def test_words_that_contain_a_name_are_not_calls():
+    from companion.bot import detect_mentioned, name_hit
+    chars = load_characters(load_config())
+    for text, who in (("今天下小雨了", None), ("小雨在嗎", "xiaoyu"), ("下小雨了 小雨你帶傘沒", "xiaoyu"),
+                      ("學畫要持之以恆", None), ("以恆在嗎", "yiheng"), ("芸芸眾生", None), ("芸姐早", "yunjie")):
+        hits = [c for c, x in chars.items() if name_hit(text, x)]
+        assert hits == ([who] if who else []), text
+    x = chars["xiaoyu"]
+    assert not detect_mentioned(is_dm=False, content="外面下小雨", bot_id=1, mention_ids=[], reply_author_id=None,
+                                names=["小雨"], ignore=x.get("name_false_hits"))
+
+
+def test_offline_characters_do_not_count(logged):
+    from test_discord_layer import make_bot, make_ctx as dctx, make_message
+    ctx = dctx(users=[5])
+    ctx.characters = {"xiaoyu": Obj({"id": "xiaoyu", "name": "小雨", "aliases": []}),
+                      "ahqing": Obj({"id": "ahqing", "name": "阿晴", "aliases": []}),
+                      "yunjie": Obj({"id": "yunjie", "name": "芸姐", "aliases": []})}
+    ctx.bot_ids = {777: "ahqing"}                                             # 芸姐沒開
+    bot = make_bot(ctx)
+    assert bot.build_msg(make_message(5, "阿晴早安", guild=9)).talking_to == "ahqing"
+    assert bot.build_msg(make_message(5, "芸姐早安", guild=9)).talking_to == ""
+
+
+# ================================================================ 新聞
+from companion.state import news as N  # noqa: E402
+
+RSS = """<rss><channel>
+<item><title>周五寒流報到 最低探10度 - UDN</title><pubDate>{d1}</pubDate><source url="x">UDN</source></item>
+<item><title><![CDATA[貓咪咖啡廳爆紅 排隊兩小時 &amp; 限量甜點]]></title><pubDate>{d1}</pubDate></item>
+<item><title>某市長爆料 藍綠互轟 - 三立</title><pubDate>{d1}</pubDate><source>三立</source></item>
+<item><title>機車撞死路人 - 某報</title><pubDate>{d1}</pubDate><source>某報</source></item>
+<item><title>周五寒流報到 最低探10度 - 別家</title><pubDate>{d1}</pubDate><source>別家</source></item>
+<item><title>很久以前的事</title><pubDate>{old}</pubDate></item>
+</channel></rss>"""
+
+
+def rss(clock):
+    from email.utils import formatdate
+    return RSS.format(d1=formatdate(clock.now() - 3600), old=formatdate(clock.now() - 5 * 86400))
+
+
+def test_parse_and_classify_headlines(clock):
+    items = N.parse_rss(rss(clock), clock.now())
+    titles = [i["title"] for i in items]
+    assert titles == ["周五寒流報到 最低探10度", "貓咪咖啡廳爆紅 排隊兩小時 & 限量甜點", "某市長爆料 藍綠互轟", "機車撞死路人"]
+    assert items[0]["source"] == "UDN"
+    assert [N.light(i) for i in items] == [True, True, False, False]
+    assert N.talks_about_news("最近有什麼新聞", items) and N.talks_about_news("你知道寒流報到嗎", items)
+    assert N.talks_about_news("聽說貓咪咖啡廳很紅", items) and not N.talks_about_news("我今天好累", items)
+
+
+def make_news(clock, rate=1.0):
+    n = N.News(clock, share_rate=rate)
+    n.items, n.fetched_at = N.parse_rss(rss(clock), clock.now()), clock.now()
+    return n
+
+
+def test_character_sees_one_light_story_a_day(clock):
+    n = make_news(clock)
+    c = make_char(interests=["貓"])
+    seen = {n.seen_today(c, "2026-12-22", ["貓"])["title"] for _ in range(5)}
+    assert seen == {"貓咪咖啡廳爆紅 排隊兩小時 & 限量甜點"}                       # 同一天固定同一則、挑有興趣的
+    picks = {n.seen_today(make_char(id=f"c{i}"), "2026-12-22")["title"] for i in range(30)}
+    assert picks <= {"周五寒流報到 最低探10度", "貓咪咖啡廳爆紅 排隊兩小時 & 限量甜點"}   # 沉重、政治的不拿來閒聊
+    assert make_news(clock, 0).seen_today(c, "2026-12-22") is None
+    clock.advance(13 * 3600)
+    assert n.headlines() == [] and n.seen_today(c, "2026-12-22") is None     # 太久沒更新就當作沒看
+
+
+@pytest.mark.asyncio
+async def test_news_reaches_the_prompt_only_when_relevant(db, clock):
+    ctx = make_ctx(db, clock, arcs=False, special=False)
+    ctx.news = make_news(clock, rate=0)
+    c = make_char()
+    p = (await say(ctx, c, "最近有什麼新聞嗎", "好像有寒流"))[1]
+    assert "滑手機有看到這些新聞標題" in p and "機車撞死路人" in p and "政治的事不用選邊站" in p
+    p = (await say(ctx, c, "我今天吃了拉麵", "好吃嗎", 2))[1]
+    assert "新聞標題" not in p and "不要裝懂" in p                              # 規則一直都在，標題只在聊時事時給
+    ctx.news = make_news(clock, rate=1.0)
+    assert "你今天滑手機時看到一則新聞" in (await say(ctx, c, "我今天吃了拉麵", "好吃嗎", 3))[1]
+
+
+@pytest.mark.asyncio
+async def test_news_refresh_and_failure(clock):
+    n = N.News(clock, transport=httpx.MockTransport(lambda r: httpx.Response(200, text=rss(clock))))
+    assert await n.refresh() and len(n.headlines()) == 4
+    n.transport = httpx.MockTransport(lambda r: httpx.Response(503))
+    assert not await n.refresh() and len(n.headlines()) == 4
+    n.transport = httpx.MockTransport(lambda r: httpx.Response(200, text="<html>nope</html>"))
+    assert not await n.refresh() and len(n.headlines()) == 4
+
+
+# ================================================================ 每個人自己的城市
+def geo_transport(seen):
+    def handle(req):
+        seen.append(dict(req.url.params))
+        name = req.url.params["name"]
+        res = {"高雄": [{"id": 1, "name": "高雄", "country_code": "CN", "country": "中國", "admin1": "四川", "latitude": 31.4, "longitude": 105.4, "population": 9}],
+               "高雄市": [{"id": 2, "name": "高雄市", "country_code": "TW", "country": "台灣", "admin1": "高雄市", "latitude": 22.627, "longitude": 120.301, "population": 2700000}]}
+        return httpx.Response(200, json={"results": res.get(name, [])})
+    return httpx.MockTransport(handle)
+
+
+@pytest.mark.asyncio
+async def test_geocode_prefers_taiwan_and_sends_only_the_name():
+    from companion.state.weather import geocode
+    seen = []
+    g = await geocode("高雄", transport=geo_transport(seen))
+    assert g == {"name": "高雄", "label": "高雄市", "lat": 22.63, "lon": 120.3}
+    assert all(set(p) == {"name", "count", "language", "format"} for p in seen)
+    assert await geocode("火星", transport=geo_transport([])) is None
+    assert await geocode("台北", transport=httpx.MockTransport(lambda r: httpx.Response(500))) is None
+
+
+@pytest.mark.asyncio
+async def test_umbrella_uses_the_users_city(db, clock):
+    from companion.state.weather import WeatherPool
+    ctx = make_ctx(db, clock, arcs=False)
+    ctx.rng.random = lambda: 0.1
+    c = make_char()
+    ctx.weather = ctx.sched.weather = make_wx(clock, temp=20)               # 台北沒下雨
+    calls = []
+
+    def handle(req):
+        calls.append(req)
+        return httpx.Response(200, json=payload(clock.now(), rain=2, code=63, temp=14))
+    ctx.weather_pool = WeatherPool(clock, transport=httpx.MockTransport(handle))
+    assert "帶傘" not in (await say(ctx, c, "我要出門了", "掰"))[1]
+    await db.execute("INSERT INTO kv(key,value) VALUES('city:1',?)", (json.dumps({"name": "台中", "label": "臺中", "lat": 24.15, "lon": 120.68}),))
+    p = (await say(ctx, c, "我要出門了", "記得帶傘", 2))[1]
+    assert "對方那邊（台中）正在下雨" in p and "對方那邊（台中）外面現在：下雨，大約 14 度" in p
+    assert calls[0].url.params["latitude"] == "24.15"
+    clock.advance(1800)
+    await say(ctx, c, "嗯", "嗯", 3)
+    assert len(calls) == 1                                                   # 一小時內不重抓
+
+
+@pytest.mark.asyncio
+async def test_city_not_shown_in_guild_and_no_guess_when_unknown(db, clock):
+    from companion.state.weather import WeatherPool
+    ctx = make_ctx(db, clock, arcs=False)
+    ctx.rng.random = lambda: 0.1
+    c = make_char()
+    ctx.weather = ctx.sched.weather = make_wx(clock, rain=2, code=63)        # 台北在下雨
+    ctx.weather_pool = WeatherPool(clock, transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    await db.execute("INSERT INTO kv(key,value) VALUES('city:1',?)", (json.dumps({"name": "台中", "lat": 24.15, "lon": 120.68}),))
+    assert "帶傘" not in (await say(ctx, c, "我要出門了", "掰"))[1]              # 對方那邊查不到：不拿台北的雨亂猜
+    ctx.llm.replies = ["嗨"]
+    m = Msg(discord_id=9, channel_id=7, guild_id=9, author_id=1, author_name="阿明", content="嗨", created_at=clock.now(),
+            is_dm=False, mentioned=True)
+    await ctx.pipeline.respond(c, [m], FakeSender())
+    p = [x for x in ctx.llm.calls if x["purpose"] == "chat"][-1]["messages"][0]["content"]
+    assert "台中" not in p
+
+
+# ================================================================ pyeval 只給特定的人
+@pytest.mark.asyncio
+async def test_pyeval_only_for_listed_users(db, clock):
+    ctx = make_ctx(db, clock, allowed=(1, 2, 3), cfg_over={"pyeval": {"enabled": True, "allow_users": [2]}})
+    ctx.access.is_owner = lambda uid: uid == 1
+    ok = ctx.pipeline._pyeval_users_ok
+    dm = lambda uid: [dm_msg(1, "算一下", created=0)]
+    for uid, want in ((1, True), (2, True), (3, False)):
+        b = dm(uid)
+        b[0].author_id = uid
+        assert ok([], b) is want, uid
+    b = dm(1)
+    assert not ok([{"role": "user", "author_id": 3, "content": "x"}], b)      # 伺服器裡有不在名單的人也看得到
+    assert ok([{"role": "assistant", "content": "x"}, {"role": "user", "author_id": 2, "content": "x"}], b)
+
+
+@pytest.mark.asyncio
+async def test_settings_city_and_news_command(db, clock, monkeypatch, logged):
+    from test_discord_layer import cmd, inter, make_bot, make_ctx as dctx
+    import companion.state.weather as W
+    ctx = dctx(users=[5])
+    ctx.db = db
+    bot = make_bot(ctx)
+
+    async def fake_geo(name, **kw):
+        return None if name == "火星" else {"name": name, "label": "臺中市（台灣）", "lat": 24.15, "lon": 120.68}
+    monkeypatch.setattr(W, "geocode", fake_geo)
+    i = inter(5)
+    await cmd(bot, "settings").callback(i, city="台中")
+    assert "城市：臺中市（台灣）" in i.response.sent[-1][0]
+    assert json.loads((await db.fetchone("SELECT value FROM kv WHERE key='city:5'"))["value"])["lat"] == 24.15
+    await cmd(bot, "settings").callback(i, city="火星")
+    assert "找不到這個城市" in i.response.sent[-1][0]
+    await cmd(bot, "settings").callback(i, city="清除")
+    assert "城市：（未設定" in i.response.sent[-1][0] and not await db.fetchone("SELECT 1 FROM kv WHERE key='city:5'")
+    j = inter(5)
+    await cmd(bot, "debug", "news").callback(j)
+    assert "管理員" in j.response.sent[0][0]

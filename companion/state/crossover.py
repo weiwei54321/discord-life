@@ -25,7 +25,7 @@ def load_crossovers(path) -> list[dict]:
     if hit and hit[0] == mtime:
         return hit[1]
     try:
-        data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        data = yaml.load(p.read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
     except Exception:
         return []
     out = []

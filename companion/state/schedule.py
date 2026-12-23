@@ -69,7 +69,7 @@ def load_event_library(path) -> list[dict]:
     if hit and hit[0] == mtime:
         return hit[1]
     try:
-        data = yaml.safe_load(p.read_text(encoding="utf-8"))
+        data = yaml.load(p.read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except Exception:
         return []
     items = data.get("events") if isinstance(data, dict) else data

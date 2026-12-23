@@ -112,6 +112,7 @@ async def build_context(overrides: dict | None = None, *, seed: int | None = Non
                       max_events_per_day=int(life.get("max_events_per_day", 4)),
                       event_rate=float(life.get("event_rate", 1.0)),
                       crossover_rate=float(life.get("crossover_rate", 1.0)))
+    _ = sched.library, sched.crossover_library     # 先讀進來，/dev event 的選單才不會第一次就太慢
     state = StateEngine(db, clock, rng, sched)
     rel = RelationshipStore(db, clock)
     mem = MemorySystem(db, llm, clock, rng, cfg)
@@ -121,6 +122,11 @@ async def build_context(overrides: dict | None = None, *, seed: int | None = Non
     ctx.paused = False
     from companion.state.weather import Weather
     ctx.weather = sched.weather = Weather.from_config(cfg, clock)   # weather.enabled: false → None（照月份估）
+    if ctx.weather is not None:
+        from companion.state.weather import WeatherPool
+        ctx.weather_pool = WeatherPool(clock, refresh_min=ctx.weather.refresh_s / 60)
+    from companion.state.news import News
+    ctx.news = News.from_config(cfg, clock)
     vcfg = cfg.get("vision")
     if vcfg is not None and vcfg.get("enabled", True):
         from companion.vision import Vision
@@ -402,6 +408,8 @@ async def run_discord(ctx: AppContext) -> None:
     tasks.append(asyncio.create_task(reminder_loop(ctx, _make_sender_for(slots, ctx)), name="reminders"))
     if getattr(ctx, "weather", None) is not None:
         tasks.append(asyncio.create_task(ctx.weather.loop(), name="weather"))
+    if getattr(ctx, "news", None) is not None:
+        tasks.append(asyncio.create_task(ctx.news.loop(), name="news"))
     try:
         from companion import backup as _backup
         tasks.append(asyncio.create_task(_backup.backup_loop(ctx.cfg), name="db-backup"))

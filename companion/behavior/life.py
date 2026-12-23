@@ -12,6 +12,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from companion.behavior.decide import _EMOTION_KW, _over
+from companion.state import news as _news
 from companion.types import Appraisal, Obj
 
 log = logging.getLogger(__name__)
@@ -31,6 +32,7 @@ CARE_GAP_S = 3 * 86400.0
 CARE_DAYS = 14
 JEALOUS_WINDOW_S = 30 * 60.0
 FORCE_KINDS = ("wind_down", "secret", "care", "weather", "jealous")
+REPLY_MODES = ("normal", "late", "wake")   # 私訊裡「回對方」的三種情況：馬上回、晚點回、睡醒才回
 
 CARE_HINTS = (
     "順口問他今天有沒有好好吃飯、有沒有睡夠。",
@@ -96,13 +98,15 @@ class LifeMixin:
                           mode: str, in_guild: bool, scope: str, now_local, busy: bool, turns: int
                           ) -> tuple[list[str], dict]:
         """→（提示, meta）。一輪最多做一件；meta 交給 _life_sent 在真的送出後記錄。busy = 這輪要講提醒或要用工具。"""
-        if in_guild or mode != "normal":
+        if in_guild or mode not in REPLY_MODES:
+            return [], {}
+        forced = self._forced_life(char.id, uid)
+        forced = "" if forced == "jealous" else forced      # 吃醋在伺服器觸發，不該擋住私訊的行為
+        if mode != "normal" and not forced:                 # 平常只在馬上回時做；開發者觸發的話，睡醒或晚回也算
             return [], {}
         if (appraisal.distress_level >= 0.4 or HEAVY.search(batch_text)
                 or float(getattr(rel, "tension", 0.0) or 0.0) >= 0.35 or appraisal.apology):
             return [], {}
-        forced = self._forced_life(char.id, uid)
-        forced = "" if forced == "jealous" else forced      # 吃醋在伺服器觸發，不該擋住私訊的行為
         try:
             back = await self._wind_back(char, uid)
             if back and not forced:
@@ -117,12 +121,79 @@ class LifeMixin:
                                       now_local=now_local, turns=turns, force=forced == kind)
                 if hint:
                     return [hint], {"kind": kind, **meta}
-            if forced:          # 條件根本不成立（沒下雨、心事都說完了）：放掉，不要一直卡著
-                self._clear_force(char.id, uid)
+            if forced and await self._force_impossible(char, uid, rel, forced):
+                self._clear_force(char.id, uid)      # 根本不可能成立（沒下雨、心事都說完了）：放掉，不要一直卡著
                 await self._decision(char, uid, "life_trigger_impossible", what=forced)
+            elif forced:                             # 只是這則不適合（例如對方在講心情）：留到下一則
+                await self._decision(char, uid, "life_trigger_waiting", what=forced)
         except Exception:
             log.exception("life hints failed")
         return [], {}
+
+    async def _force_impossible(self, char, uid: int, rel, kind: str) -> bool:
+        if kind == "secret":
+            return not self._flag("secrets_enabled") or all(
+                s["told_at"] for s in await self.secret_progress(char, uid, rel))
+        if kind == "weather":
+            wx, _city = await self._rain_source(uid)
+            return wx is None or not wx.rain_soon(self.ctx.clock.now())
+        return False
+
+    # ------------------------------------------------------------------ 每個人自己的城市
+    async def _user_city(self, uid: int) -> dict:
+        return await self._kv_json(f"city:{uid}")
+
+    async def _user_weather(self, uid: int):
+        """(對方城市的天氣或 None, 城市設定)。沒設城市 → (None, {})。"""
+        city = await self._user_city(uid)
+        pool = getattr(self.ctx, "weather_pool", None)
+        if not city or pool is None:
+            return None, city
+        try:
+            return await pool.get(city["lat"], city["lon"], city.get("name", "")), city
+        except Exception:
+            log.debug("user weather failed", exc_info=True)
+            return None, city
+
+    async def _rain_source(self, uid: int):
+        """判斷「對方要不要帶傘」要看哪裡的天氣：有設城市看那裡（抓不到就不猜），沒設就看角色這邊。"""
+        wx, city = await self._user_weather(uid)
+        if city:
+            return wx, city
+        return getattr(self.ctx, "weather", None), {}
+
+    async def _user_weather_line(self, uid: int) -> str:
+        """私訊用：對方那邊現在的天氣。伺服器裡不放（城市是對方的私事）。"""
+        wx, city = await self._user_weather(uid)
+        if wx is None:
+            return ""
+        s = wx.describe(self.ctx.clock.now())
+        return s.replace("你那邊", "對方那邊", 1) + "（對方自己設定的城市；沒聊到就不用提）" if s else ""
+
+    # ------------------------------------------------------------------ 新聞
+    def _news_line(self, char) -> str:
+        """這個角色今天滑手機看到的一則輕鬆新聞（不是每天都有）。"""
+        news = getattr(self.ctx, "news", None)
+        if news is None:
+            return ""
+        try:
+            ds = datetime.fromtimestamp(self.ctx.clock.now(), ZoneInfo(self._tz(char))).date().isoformat()
+            it = news.seen_today(char, ds, char.get("interests") or [])
+        except Exception:
+            log.debug("news line failed", exc_info=True)
+            return ""
+        return f"你今天滑手機時看到一則新聞：「{it['title']}」（想到再聊，不用硬提；只看過標題，細節別編）。" if it else ""
+
+    def _news_hint(self, text: str) -> str:
+        """對方在聊時事時，給角色今天看過的標題。"""
+        news = getattr(self.ctx, "news", None)
+        items = news.headlines(8) if news is not None else []
+        if not items or not _news.talks_about_news(text, items):
+            return ""
+        lines = "\n".join(f"- {it['title']}" + (f"（{it['source']}）" if it["source"] else "") for it in items)
+        return ("你今天滑手機有看到這些新聞標題（只看過標題，細節不知道）：\n" + lines
+                + "\n對方聊到的事在裡面的話，可以自然地接；細節不要編，真的需要可以去查。政治的事不用選邊站。"
+                  "不在裡面、你也不知道的事，就老實說沒注意到。")
 
     async def _life_sent(self, char, uid: int, meta: dict, sent: list[str]) -> None:
         """訊息真的送出後才記錄（沒送出去就當作沒發生，下次再說）。"""
@@ -167,7 +238,8 @@ class LifeMixin:
     async def _wind_turn(self, char, uid, rel, state, activity, appraisal, text, *, scope, now_local, turns, force):
         rate = float(self._b("wind_down_rate", 0.35))
         emo = (appraisal.user_emotion or "").lower()
-        if (rate <= 0 and not force) or _Q.search(text) or any(k in emo for k in _EMOTION_KW) \
+        asked = bool(_Q.search(text))
+        if (rate <= 0 and not force) or (asked and not force) or any(k in emo for k in _EMOTION_KW) \
                 or appraisal.reply_need == "deep" or appraisal.intensity >= 0.6:
             return "", {}
         now = self.ctx.clock.now()
@@ -199,7 +271,7 @@ class LifeMixin:
         if not force and self.ctx.rng.random() >= (p if rate > 0 else 0.0):
             return "", {}
         reason = f"你{why}，" if why else "挑一件你現在真的會去做的小事（照你的作息跟今天的事），"
-        return ("話題聊得差不多了，不用硬找新話題，也不要再問問題。" + reason
+        return (("先簡單回答對方剛剛問的。" if asked else "") + "話題聊得差不多了，不用硬找新話題，也不要再問問題。" + reason
                 + "自然跟對方說一聲，之後再聊。語氣輕鬆，不要道歉，也不要像在趕人。"), {"run": run}
 
     async def _wind_back(self, char, uid) -> str:
@@ -314,7 +386,7 @@ class LifeMixin:
         return s + "（對方不一定在同一個地方；沒聊到就不用特別提。）" if s else ""
 
     async def _weather_turn(self, char, uid, rel, state, activity, appraisal, text, *, scope, now_local, turns, force):
-        wx = getattr(self.ctx, "weather", None)
+        wx, city = await self._rain_source(uid)
         if wx is None:
             return "", {}
         now = self.ctx.clock.now()
@@ -325,6 +397,10 @@ class LifeMixin:
             last = float((await self._kv_json(f"wxhint:{char.id}:{uid}")).get("ts") or 0)
             if now - last < 12 * 3600 or self.ctx.rng.random() >= 0.7:
                 return "", {}
+        if city:
+            where = f"對方那邊（{city.get('name', '')}）"
+            return ((f"{where}正在下雨。" if rain == "now" else f"{where}晚點可能會下雨。")
+                    + "對方好像要在外面跑，可以順口叫他記得帶傘。"), {}
         return (("你那邊正在下雨。" if rain == "now" else "你那邊晚點可能會下雨。")
                 + "對方好像要在外面跑，可以順口叫他記得帶傘；你不確定他那邊有沒有下，別說得太肯定。"), {}
 

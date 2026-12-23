@@ -32,6 +32,10 @@ def valid_tz(name: str) -> bool:
 async def _say(interaction: discord.Interaction, text: str, **kw) -> None:
     if len(text) > 1900:
         text = text[:1900] + "…"
+    done = getattr(interaction.response, "is_done", None)
+    if callable(done) and done():           # 先 defer 過（要查網路的指令）：改用 followup
+        await interaction.followup.send(text, ephemeral=True, **kw)
+        return
     await interaction.response.send_message(text, ephemeral=True, **kw)
 
 
@@ -140,14 +144,34 @@ def register(bot, ctx, char) -> None:
                            quiet_end="安靜時段結束 HH:MM", timezone="你的時區，例如 Asia/Taipei",
                            call_me="希望我怎麼稱呼你",
                            birthday="你的生日 MM-DD（我會記得，當天祝福你；填「清除」可刪掉）",
-                           media_reuse="是否允許我把你在伺服器貼的圖拿來傳給同伺服器的人（關閉會刪掉已存的）")
+                           media_reuse="是否允許我把你在伺服器貼的圖拿來傳給同伺服器的人（關閉會刪掉已存的）",
+                           city="你住的城市，例如 台中、Tokyo（看那邊天氣、提醒你帶傘；填「清除」可刪掉）")
     async def settings(interaction: discord.Interaction, proactive: Optional[bool] = None,
                        quiet_start: Optional[str] = None, quiet_end: Optional[str] = None,
                        timezone: Optional[str] = None, call_me: Optional[str] = None,
-                       media_reuse: Optional[bool] = None, birthday: Optional[str] = None):
+                       media_reuse: Optional[bool] = None, birthday: Optional[str] = None,
+                       city: Optional[str] = None):
         if not await user_gate(interaction):
             return
         uid = interaction.user.id
+        city_note = ""
+        if city is not None:
+            key = f"city:{uid}"
+            if city.strip() in ("", "清除", "clear", "none"):
+                await ctx.db.execute("DELETE FROM kv WHERE key=?", (key,))
+            else:
+                try:
+                    await interaction.response.defer(ephemeral=True)     # 查城市要連網，可能超過 3 秒
+                except Exception:  # noqa: BLE001
+                    pass
+                from companion.state.weather import geocode
+                g = await geocode(city)
+                if g is None:
+                    return await _say(interaction, "找不到這個城市（或暫時查不到），換個寫法試試，例如「台中」「Tokyo」。")
+                import json as _json
+                await ctx.db.execute("INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                                     (key, _json.dumps(g, ensure_ascii=False)))
+                city_note = "（請確認是不是你那裡；不對的話換個寫法再設一次）"
         await ctx.db.execute("INSERT INTO user_settings(user_id) VALUES(?) ON CONFLICT(user_id) DO NOTHING", (uid,))
         updates: dict = {}
         if proactive is not None:
@@ -192,7 +216,17 @@ def register(bot, ctx, char) -> None:
             f"稱呼：{row.get('call_me') or '（未設定）'}\n"
             f"生日：{row.get('birthday') or '（未設定）'}\n"
             f"圖片再利用：{'開' if row.get('media_reuse', 1) != 0 else '關'}"
-            + (f"（已刪除 {purged} 張）" if purged else "")))
+            + (f"（已刪除 {purged} 張）" if purged else "")
+            + f"\n城市：{await _city_label(uid)}{city_note}"))
+
+    async def _city_label(uid: int) -> str:
+        raw = await ctx.db.fetchone("SELECT value FROM kv WHERE key=?", (f"city:{uid}",))
+        if raw:
+            import json as _json
+            return _json.loads(raw["value"]).get("label") or "（已設定）"
+        wcfg = ctx.cfg.get("weather")
+        place = wcfg.get("place", "") if wcfg is not None else ""
+        return f"（未設定{'，當作' + place if place else ''}）"
 
     # ---------------- /quota ----------------
     @tree.command(name="quota", description="查看你今天還能跟我們聊幾則")
@@ -738,7 +772,11 @@ def register(bot, ctx, char) -> None:
 
     @debug.command(name="weather", description="目前抓到的真實天氣")
     async def debug_weather(interaction: discord.Interaction):
-        await _run(interaction, lambda: dt.weather_text(ctx))
+        await _run(interaction, lambda: dt.weather_full(ctx, interaction.user.id))
+
+    @debug.command(name="news", description="角色最近看到的新聞標題")
+    async def debug_news(interaction: discord.Interaction):
+        await _run(interaction, lambda: dt.news_text(ctx, _char()))
 
     @debug.command(name="crossover", description="接下來幾天的角色交集（所有角色）")
     @app_commands.describe(days="看幾天（1~7，預設 3）")
@@ -790,7 +828,7 @@ def register(bot, ctx, char) -> None:
         await _run(interaction, lambda: dt.set_state(ctx, _char(), key, value))
 
     @dev.command(name="event", description="讓一件生活事件或角色交集現在就發生")
-    @app_commands.describe(event="打字搜尋", hours="持續幾小時（預設 2）")
+    @app_commands.describe(event="打字搜尋；選單沒跳出來的話，直接打關鍵字送出也行", hours="持續幾小時（預設 2）")
     async def dev_event(interaction: discord.Interaction, event: str, hours: Optional[float] = 2.0):
         await _run(interaction, lambda: dt.force_event(ctx, _char(), event, hours or 2.0))
 
@@ -804,15 +842,24 @@ def register(bot, ctx, char) -> None:
     @app_commands.describe(what="哪個行為")
     @app_commands.choices(what=[app_commands.Choice(name=v, value=k) for k, v in dt.TRIGGERS.items()])
     async def dev_trigger(interaction: discord.Interaction, what: str):
-        def go():
+        async def go():
             if what == "weather":
-                wx = getattr(ctx, "weather", None)
+                wx, _city = await ctx.pipeline._rain_source(interaction.user.id)
                 if wx is None or not wx.rain_soon(ctx.clock.now()):
-                    return "現在沒下雨，也沒有快下雨（或還不知道天氣），這個觸發不了。"
+                    return "你那邊現在沒下雨，也沒有快下雨（或還不知道天氣），這個觸發不了。"
+            if what == "secret":
+                rel = await ctx.rel.get(cid, interaction.user.id)
+                if all(s["told_at"] for s in await ctx.pipeline.secret_progress(_char(), interaction.user.id, rel)):
+                    return "心事都說完了（或這個角色沒寫心事）。要重來用 /dev secret-reset。"
             ctx.pipeline.force_life(cid, interaction.user.id, what)
             if what == "jealous":
                 return "好。到我可以插話的頻道（/admin channel allow），叫別的角色說句話，我就會酸一下。"
-            return f"好。你下一則私訊會觸發「{dt.TRIGGERS[what]}」（難過、吵架中、要用工具時會先跳過，之後才觸發）。"
+            out = (f"好。下一次回你私訊時會觸發「{dt.TRIGGERS[what]}」。"
+                   "你在講難過的事、我們在吵架、或要查資料時會先跳過，留到之後那則。")
+            act = await ctx.sched.current_activity(_char())
+            if act.name == "sleep":
+                out += f"\n{_char().get('name', cid)}現在在睡覺，會在睡醒回你的那則觸發。"
+            return out
         await _run(interaction, go)
 
     @dev.command(name="proactive", description="現在就主動私訊你一則")

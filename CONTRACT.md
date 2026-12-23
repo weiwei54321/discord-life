@@ -308,3 +308,12 @@ commands.py：`/settings birthday:MM-DD`、`/debug tension`、`/debug arc`、`/a
 - kv：`wind:<char>:<uid>`、`secret:<char>:<uid>`、`wxhint:<char>:<uid>`（forget-all 會清）、`care:<uid>`、`jealous:<uid>`（只有時間，所有角色共用）。
 - decision_log 新增：`life_wind_down` `life_care` `life_weather` `secret_told` `secret_not_yet` `jealous`（都不含對話內容）。
 - `dev_tools.py`：`/dev`、`/debug weather|crossover|secrets|care|log|prompt` 的實作；`commands.py` 只做註冊與 owner 檢查。`Pipeline._last_prompt` 只留在記憶體。
+
+## v11 增補（新聞 / 每人城市天氣 / pyeval 名單 / 名字誤判；DB 版本不變）
+- `state/news.py`：`News.from_config(cfg, clock)`、`refresh()`、`loop()`、`headlines(n)`、`seen_today(char, date, interests)`；純函式 `parse_rss`、`light`、`talks_about_news`。`ctx.news`（可為 None）。
+- `state/weather.py`：`geocode(name) -> {name, label, lat, lon} | None`、`WeatherPool(clock).get(lat, lon, place) -> Weather | None`（用到才抓，同座標共用）。`ctx.weather_pool`。
+- kv：`city:<uid>`（/settings city 設定，forget-all 不會清，它是設定不是記憶）。
+- LifeMixin 新增 `_news_line(char)`、`_news_hint(text)`、`_user_weather(uid)`、`_rain_source(uid)`、`_user_weather_line(uid)`（只在私訊）。
+- Pipeline `_pyeval_users_ok(history, batch)`：owner 或 `pyeval.allow_users`；不符合時只拿掉 pyeval，其他工具照常。
+- 角色 yaml 選填 `name_false_hits`；`bot.alias_hit(content, names, ignore=())`、`bot.name_hit(content, char)`；`_talking_to` 只算 `ctx.bot_ids` 裡有上線的角色。
+- `reminders`：英文完整星期（on friday、next monday、this tuesday）；「三點水」「兩點一線」不是時間。

@@ -172,3 +172,76 @@ class Weather:
         if self.rain_soon(at) == "later":
             s += "，晚點可能會下雨"
         return f"你那邊（{self.place}）外面現在：{s}。" if self.place else f"你那邊外面現在：{s}。"
+
+
+# ---------------------------------------------------------------- 每個人自己的城市
+GEO_URL = "https://geocoding-api.open-meteo.com/v1/search"
+
+
+async def geocode(name: str, *, transport: Any = None) -> Optional[dict]:
+    """城市名稱 → {label, lat, lon}。只送出城市名稱。台灣的地名優先（「高雄」不會跑到別的國家）。"""
+    import httpx
+    name = (name or "").strip()[:40]
+    if not name:
+        return None
+    alt = name.replace("台", "臺")
+    tries = list(dict.fromkeys([name, alt, *(n + "市" for n in (name, alt) if not n.endswith(("市", "縣")))]))
+    found: dict = {}
+    try:
+        async with httpx.AsyncClient(timeout=10, transport=transport) as c:
+            for q in tries:
+                r = await c.get(GEO_URL, params={"name": q, "count": 10, "language": "zh", "format": "json"})
+                r.raise_for_status()
+                for x in r.json().get("results") or []:
+                    found.setdefault(x.get("id"), x)
+    except Exception as e:  # noqa: BLE001
+        log.warning("查城市失敗（%s）", type(e).__name__)
+        return None
+    if not found:
+        return None
+    # 同名的小地方很多（屏東也有個「新竹」）：台灣優先，再挑人口最多的（沒有人口資料的排最後）
+    best = sorted(found.values(), key=lambda x: (x.get("country_code") != "TW", -(x.get("population") or 0)))[0]
+    label = _tw(best.get("name") or name)
+    if best.get("country_code") != "TW" and best.get("country"):
+        label += f"（{_tw(best['country'])}）"
+    return {"name": name, "label": label, "lat": round(float(best["latitude"]), 2), "lon": round(float(best["longitude"]), 2)}
+
+
+def _tw(s: str) -> str:
+    """查到的地名有時是簡體字（东京都、台湾）：轉成繁體。"""
+    try:
+        from opencc import OpenCC
+        return OpenCC("s2twp").convert(s)
+    except Exception:  # noqa: BLE001
+        return s
+
+
+class WeatherPool:
+    """使用者自己設定的城市，各一份天氣（同一個座標共用）。用到才抓，一小時最多抓一次。"""
+
+    def __init__(self, clock, *, refresh_min: float = 60, cap: int = 30, transport: Any = None):
+        self.clock, self.refresh_min, self.cap, self.transport = clock, refresh_min, int(cap), transport
+        self._w: dict[tuple, Weather] = {}
+        self._tried: dict[tuple, float] = {}
+
+    async def get(self, lat: float, lon: float, place: str = "") -> Optional[Weather]:
+        key = (round(float(lat), 2), round(float(lon), 2))
+        w = self._w.get(key)
+        if w is None:
+            if len(self._w) >= self.cap:
+                self._w.pop(next(iter(self._w)))
+            w = self._w[key] = Weather(self.clock, latitude=key[0], longitude=key[1], place=place,
+                                       refresh_min=self.refresh_min, transport=self.transport)
+        else:
+            self._w[key] = self._w.pop(key)          # 最近用過的排到後面
+        w.place = place or w.place
+        now = self.clock.now()
+        stale = w.fetched_at is None or now - w.fetched_at >= w.refresh_s
+        if stale and now - self._tried.get(key, 0.0) >= 600:
+            self._tried[key] = now
+            import asyncio
+            try:
+                await asyncio.wait_for(w.refresh(), 8)
+            except Exception:  # noqa: BLE001
+                log.warning("抓 %s 的天氣逾時", place or key)
+        return w if w.ready() else None

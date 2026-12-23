@@ -86,6 +86,8 @@ async def run_chat(ctx: AppContext, char_id: str) -> None:
     ]
     if getattr(ctx, "weather", None) is not None:
         tasks.append(asyncio.create_task(ctx.weather.loop()))
+    if getattr(ctx, "news", None) is not None:
+        tasks.append(asyncio.create_task(ctx.news.loop()))
     if hasattr(ctx.pipeline, "tick_proactive"):
         async def proactive():
             interval = float(ctx.cfg.behavior.proactive_tick_min) * 60

@@ -148,6 +148,9 @@ class FakeAccess:
     def user_allowed(self, uid, guild_id=None):
         return uid in self.allowed
 
+    def is_owner(self, uid):
+        return uid == 1                  # 這組測試裡的使用者 1 就是 bot owner
+
 
 class FakeSender:
     def __init__(self, interrupt_after=None):
@@ -352,6 +355,14 @@ async def test_tool_loop(env):
     second = env.llm.calls[1]["messages"]
     assert second[-1]["role"] == "tool" and second[-1]["content"] == "42" and second[-2]["tool_calls"]
     assert [t for t, _ in s.sent] == ["是 42 欸"]
+
+
+async def test_pyeval_not_offered_to_other_users(env):
+    env.access.allowed.add(2)
+    env.appraisal = Appraisal(reply_need="normal", needs_tool=True)
+    env.llm.script = ["應該是 42 吧"]
+    await env.make().respond(CHAR, [msg(text="6乘7", author=2)], FakeSender())
+    assert env.pyeval_calls == [] and not env.llm.calls[0]["tools"]
 
 
 async def test_tool_loop_capped(env):

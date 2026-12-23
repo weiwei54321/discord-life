@@ -143,6 +143,8 @@ _RE_REL = re.compile(rf"(?P<pre>再過|再等|再睡|等我|再|過|等|\bin\s+)
 
 _RE_DAYWORD = re.compile(r"(?P<w>大後|今|明|(?<![以之過然最])後)(?P<u>[天日兒早晚])|(?P<en>today|tonight|tomorrow)")
 _RE_WEEKDAY = re.compile(rf"(?P<p>下下|下|這|本)?個?{_WEEK}(?P<d>[{_WD}末])")
+_RE_EN_WEEKDAY = re.compile(r"\b(?:(?P<p>next|this)\s+)?(?P<d>monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b")
+_EN_WD = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _RE_NEXTWEEK = re.compile(rf"(?:下下|下)個?{_WEEK}")
 _RE_MD = re.compile(rf"(?:(?P<y>\d{{4}})\s*年\s*)?(?P<mo>\d{{1,2}}|[{_C}]{{1,3}})\s*月\s*(?P<d>\d{{1,2}}|[{_C}]{{1,3}})\s*[號日]?")
 _RE_SLASH = re.compile(r"(?<![\d/.:])(?P<mo>\d{1,2})/(?P<d>\d{1,2})(?![\d/])")
@@ -156,7 +158,7 @@ _MCN = r"(?:[二三四五]十[一二三四五六七八九]?|十[一二三四五�
 _RE_CLOCK = re.compile(
     rf"(?:(?P<per>{_PERIODS})\s*(?:的|大概|大約|差不多|約)?\s*)?"
     rf"(?:(?P<h>\d{{1,2}}):(?P<m>\d{{2}})(?::\d{{2}})?(?!\d)"
-    rf"|(?P<h2>\d{{1,2}}|[{_C}]{{1,3}})\s*(?:點鐘?|時(?![間候常刻光機段]))"
+    rf"|(?P<h2>\d{{1,2}}|[{_C}]{{1,3}})\s*(?:點(?![水式]|一線)鐘?|時(?![間候常刻光機段]))"
     rf"(?:\s*(?:(?P<half>半)|(?P<qt>[一三])刻|(?P<m2>\d{{2}}|{_MCN})(?!\s*(?:[點個天週月號次年歲塊元:]|小時|分鐘))(?:\s*分)?"
     rf"|(?P<m3>\d{{1,2}}|[一二三四五六七八九十]{{1,3}})\s*分(?!鐘)|整))?"
     rf"|(?P<h3>\d{{1,2}})(?=\s*[ap]m\b))"
@@ -562,6 +564,14 @@ def _find_date(buf: str, now: datetime, out: When, take, period: str):
         if m["p"]:
             return monday + timedelta(days=wd + 7 * {"這": 0, "本": 0, "下": 1, "下下": 2}[m["p"]]), period, False, False
         return today + timedelta(days=(wd - today.weekday()) % 7), period, False, True
+    m = _RE_EN_WEEKDAY.search(buf)          # 英文的 on friday、next monday（只認完整拼法，免得 sun、sat 被當成星期）
+    if m:
+        wd = _EN_WD.index(m["d"])
+        out.has_date = True
+        take(m)
+        if m["p"] == "next":
+            return today - timedelta(days=today.weekday()) + timedelta(days=wd + 7), period, False, False
+        return today + timedelta(days=(wd - today.weekday()) % 7), period, False, m["p"] != "this"
     for m in list(_RE_MD.finditer(buf)) + list(_RE_SLASH.finditer(buf)):
         mo, dd = _int(m["mo"]), _int(m["d"])
         yr = m.groupdict().get("y")
