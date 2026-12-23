@@ -154,6 +154,7 @@ class Msg:
     media: list[dict] = field(default_factory=list)   # {kind,url,name,content_type,size,id}
     annotated: bool = False         # media 已被轉成文字標籤寫進 content
     files: list[dict] = field(default_factory=list)   # 非圖片附件 {ref,url,name,size,author_id}；模型用 read_document(ref) 讀
+    talking_to: str = ""            # 這則是在跟「別的角色」講話時，那個角色的 id（@、回覆或叫名字；吃醋用）
     reminders_taken: bool = False   # 這批訊息裡的提醒已經處理過（take_reminders 只做一次）
 
 
@@ -198,3 +199,5 @@ class AppContext:
     arcs: Any = None          # companion.state.arcs.ArcManager（可為 None）
     special_days: Any = None  # companion.state.calendar.SpecialDays（可為 None）
     tension: Any = None       # companion.state.quarrel.TensionEngine（可為 None）
+    weather: Any = None       # companion.state.weather.Weather（可為 None）
+    bot_ids: dict[int, str] = field(default_factory=dict)   # Discord bot 帳號 id → 角色 id（連上線後才有）

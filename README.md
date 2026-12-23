@@ -29,9 +29,32 @@ VPS 只要有 Python：`AUTO_INSTALL=1` 時 `app.py` 會自動 `pip install -r r
 
 **角色（5 位，各自一個 bot 帳號）**：小雨 `xiaoyu`（夜貓插畫家）、阿晴 `ahqing`（早起大學生）、以恆 `yiheng`（後端工程師，冷面會煮飯）、芸姐 `yunjie`（咖啡店店長，溫柔姐姐）、柏宇 `boyu`（碩士生，遊戲宅）。.env 填了 `TOKEN_<ID>` 的才會上線，沒填就略過。彼此認識但不會互聊，記憶各自獨立。
 
-**狀態（23 個，平滑變化）**：心情、精力、社交，加上身體（餓、睏、不舒服）、情緒（壓力、焦慮、煩躁、興奮、寂寞）、無聊、專注，以及痠痛、冷、熱、放鬆、調皮、害羞、感動、得意、好奇、不安。冷熱是依月份和時間估的，不是即時天氣。受作息、三餐（`schedule.meals`）、多久沒人聊、生活事件與對話影響；明顯的狀態（最多 3 個）會以自然語言寫進提示詞，並影響回覆長短、溫度、晚回、插話與主動找人。角色 yaml 的 `temperament` 可調 `appetite`、`sleep_need`、`stress_baseline`、`anxiety_baseline`、`irritability_baseline`、`excitability`、`loneliness_baseline`、`boredom_proneness`、`focus`、`playfulness`、`shyness`、`insecurity`、`cold_sensitivity`、`heat_sensitivity`（都有預設值）。
+**狀態（23 個，平滑變化）**：心情、精力、社交，加上身體（餓、睏、不舒服）、情緒（壓力、焦慮、煩躁、興奮、寂寞）、無聊、專注，以及痠痛、冷、熱、放鬆、調皮、害羞、感動、得意、好奇、不安。冷熱用真實氣溫算（`config.yaml` 的 `weather`；關掉或抓不到時依月份估）。受作息、三餐（`schedule.meals`）、多久沒人聊、生活事件與對話影響；明顯的狀態（最多 3 個）會以自然語言寫進提示詞，並影響回覆長短、溫度、晚回、插話與主動找人。角色 yaml 的 `temperament` 可調 `appetite`、`sleep_need`、`stress_baseline`、`anxiety_baseline`、`irritability_baseline`、`excitability`、`loneliness_baseline`、`boredom_proneness`、`focus`、`playfulness`、`shyness`、`insecurity`、`cold_sensitivity`、`heat_sensitivity`（都有預設值）。
 
 **生活事件**：共用事件庫 `characters/_events.yaml`（165 種：失眠、感冒、颱風、停電、發薪日…），依角色 yaml 的 `event_tags` 挑適合的；每個角色另有 12～13 個專屬事件（`schedule.random_events`）。每天約 2 件，上限見 `config.yaml` 的 `life`。事件有 `status` 時，Discord 自訂狀態會顯示它（例如「😵 失眠中」），沒有就顯示目前在做的事。
+
+**角色交集**：`characters/_crossovers.yaml`（24 種）。同一件事兩邊都知道，例如以恆晚餐煮多了分給小雨：你問誰都對得上，隔天問也記得。角色之間不會真的傳訊息，不花模型費用，也不含任何使用者的事。
+
+**真實天氣**：每小時向 [Open-Meteo](https://open-meteo.com/)（免金鑰、非商業使用免費，資料採 CC BY 4.0）抓一次，只送出設定的經緯度。淋雨、寒流、颱風這類事件要天氣真的對上才會發生；你說要出門而那邊有雨，角色可能順口叫你帶傘。抓不到就當作不知道，不會亂編。
+
+**有自己的生活**（都只是多一句提示，不多呼叫模型；你難過、吵架中或需要幫忙時一律不做）：
+- **自然收尾**（`behavior.wind_down_rate`）：你連續回得很短、又沒問問題時，角色可能說要先去做自己的事；等等要上班或睡覺也會先講。三小時最多一次，你又傳來時會記得自己剛說過要走。
+- **心事**（角色 yaml 的 `secrets`）：每個角色三段，信任和熟悉到門檻才會在私訊慢慢說，一次一段、至少隔 4 天。沒解鎖前內容不會給模型看，所以套不出來；伺服器裡完全不提。
+- **溫和關心**（`behavior.care_enabled`）：連續兩週都聊很多、又常聊到凌晨或常說「只有你」時，三天最多一次順口關心吃飯、睡覺、朋友。不說教、不把人推開，同時不再主動說「想你」，也不吃醋。這只是看聊天習慣，不是心理評估。
+- **吃醋**（`behavior.jealous_rate`、`temperament.jealousy`）：在開放插話的頻道，熟的角色看到你跟別的角色聊得開心，偶爾會酸一句。同一個人一天最多一次（所有角色合計），你在講難過的事時絕不會。
+
+**開發者指令**（只有 bot owner 能用）：
+| 指令 | 用途 |
+|---|---|
+| `/dev rel` | 改好感、信任、熟悉、想念（想念會換算成多久沒聊） |
+| `/dev state` | 改心情、精力等 23 個狀態，之後會慢慢回到平常值 |
+| `/dev event` | 讓一件生活事件或角色交集現在就發生 |
+| `/dev trigger` | 下一則訊息一定觸發：收尾、心事、關心、帶傘、吃醋 |
+| `/dev proactive` | 現在就主動私訊你一則 |
+| `/dev secret-reset` | 當作還沒說過任何心事 |
+| `/debug weather`、`crossover`、`secrets`、`care` | 看天氣、接下來的交集、心事進度、聊天習慣 |
+| `/debug log` | 最近為什麼回、為什麼不回、觸發了什麼 |
+| `/debug prompt` | 上一次回你時實際送給模型的內容（含你們的對話，只給你自己看） |
 
 **白名單額度**：`access.allow_users` 可寫 `{ID: 每日則數}`，或用 `/allow user add user quota`、`/allow user quota user quota`（0 = 不限，-1 = 改回預設）；`access.default_daily_quota` 是預設額度。只有私訊、@、回覆、叫名字才算，午夜重算，owner 不限。超過就不回、不花錢，當天第一則超額訊息加 💤。`/allow user list` 顯示每人額度、今天用量、跟各角色的累計則數與最後上線；使用者自己可用 `/quota` 看剩幾則。
 

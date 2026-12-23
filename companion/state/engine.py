@@ -53,7 +53,7 @@ RATES: dict[str, tuple[float, float]] = {
     "curious": (0.5, 0.5),
     "insecure": (0.3, 0.25),
 }
-# 台北各月大致氣溫（只用來估「覺得冷／熱」，不是即時天氣，也不會寫進提示詞）
+# 台北各月大致氣溫：沒開真實天氣、或暫時抓不到時，用來估「覺得冷／熱」
 MONTH_TEMP = (16, 17, 19, 22, 25, 28, 30, 30, 28, 25, 22, 18)
 # 小擾動（會再乘上 temperament 波動倍率，且不超過 0.1）
 SIGMAS: dict[str, float] = {
@@ -292,7 +292,10 @@ class StateEngine:
             focus = 0.2
 
         # 冷／熱：依月份與一天中的時間估；在被窩裡（睡覺）比較不明顯
-        temp = MONTH_TEMP[local.month - 1] + 3.0 * math.cos(2 * math.pi * (h - 14.0) / 24.0)
+        wx = getattr(self.sched, "weather", None)
+        temp = wx.temp_at(at) if wx is not None else None       # 有真實天氣就用真的氣溫
+        if temp is None:
+            temp = MONTH_TEMP[local.month - 1] + 3.0 * math.cos(2 * math.pi * (h - 14.0) / 24.0)
         chilly = _clamp(_f(t, "cold_sensitivity", 1.0), 0.3, 2.0) * _c01((20.0 - temp) / 13.0)
         sweaty = _clamp(_f(t, "heat_sensitivity", 1.0), 0.3, 2.0) * _c01((temp - 26.0) / 13.0)
         if asleep:

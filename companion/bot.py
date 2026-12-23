@@ -347,6 +347,9 @@ class CharacterBot(discord.Client):
     # ----- 事件 -----
     async def on_ready(self):
         log.info("%s logged in as %s", self.char_id, self.user)
+        ids = getattr(self.ctx, "bot_ids", None)
+        if ids is not None and self.me_id() is not None:
+            ids[self.me_id()] = self.char_id          # 讓其他角色知道「這個帳號是誰」
         try:
             await self.sync_commands()
         except Exception:
@@ -547,6 +550,17 @@ class CharacterBot(discord.Client):
             await self._log_other(message, msg.guild_id)
         return "over_quota"
 
+    def _talking_to(self, message, content: str, reply_author_id: int | None) -> str:
+        """這則伺服器訊息是在叫哪個「別的角色」；沒有就空字串。"""
+        ids = getattr(self.ctx, "bot_ids", None) or {}
+        for i in [*(m.id for m in getattr(message, "mentions", [])), reply_author_id]:
+            if ids.get(i) and ids[i] != self.char_id:
+                return ids[i]
+        for cid, c in (getattr(self.ctx, "characters", None) or {}).items():
+            if cid != self.char_id and alias_hit(content, character_names(c)):
+                return cid
+        return ""
+
     def build_msg(self, message) -> Msg:
         guild = getattr(message, "guild", None)
         guild_id = guild.id if guild else None
@@ -561,6 +575,7 @@ class CharacterBot(discord.Client):
             mention_ids=[m.id for m in getattr(message, "mentions", [])],
             reply_author_id=reply_author, names=character_names(self.char))
         return Msg(
+            talking_to="" if is_dm or mentioned else self._talking_to(message, content, reply_author),
             discord_id=message.id, channel_id=message.channel.id, guild_id=guild_id,
             author_id=message.author.id,
             author_name=getattr(message.author, "display_name", None) or getattr(message.author, "name", str(message.author.id)),

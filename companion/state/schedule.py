@@ -34,6 +34,8 @@ import yaml
 
 from companion.types import Activity
 
+from .crossover import load_crossovers, pick_for_day
+
 DEFAULT_AVAIL = {"sleep": 0.0, "work": 0.35, "class": 0.3, "free": 1.0}
 DEFAULT_PRESENCE = {"sleep": "idle", "work": "dnd", "class": "dnd", "free": "online"}
 DEFAULT_LABEL = {"sleep": "在睡覺", "work": "在忙工作", "class": "在上課", "free": "有空"}
@@ -141,9 +143,11 @@ def _local_ts(d: _date, minutes: float, tz) -> float:
 
 class Scheduler:
     def __init__(self, db, clock, rng_factory, *, events_path=None, event_library: Optional[list] = None,
-                 max_events_per_day: int = DEFAULT_MAX_EVENTS, event_rate: float = 1.0):
+                 max_events_per_day: int = DEFAULT_MAX_EVENTS, event_rate: float = 1.0,
+                 crossovers: Optional[list] = None, crossover_rate: float = 1.0):
         """events_path：共用事件庫（預設 <repo>/characters/_events.yaml；找不到時試 ./characters/_events.yaml）。
-        event_library：直接給事件清單（測試用；優先於 events_path）。event_rate：全域機率倍數。"""
+        event_library：直接給事件清單（測試用；優先於 events_path）。event_rate：全域機率倍數。
+        crossovers：角色交集清單（測試用；None = 讀事件庫旁邊的 _crossovers.yaml）。crossover_rate：0 = 關閉。"""
         self.db = db
         self.clock = clock
         self.rng_factory = rng_factory
@@ -153,6 +157,9 @@ class Scheduler:
         self._library = event_library
         self.max_events_per_day = int(max_events_per_day)
         self.event_rate = float(event_rate)
+        self._crossovers = crossovers
+        self.crossover_rate = float(crossover_rate)
+        self.weather = None   # 選用：companion.state.weather.Weather（None = 不看真實天氣）
 
     @property
     def library(self) -> list[dict]:
@@ -163,6 +170,15 @@ class Scheduler:
         if DEFAULT_EVENTS_PATH.exists():
             return load_event_library(DEFAULT_EVENTS_PATH)
         return load_event_library(os.path.join("characters", "_events.yaml"))
+
+    @property
+    def crossover_library(self) -> list[dict]:
+        if self._crossovers is not None:
+            return self._crossovers
+        if self._library is not None:      # 測試直接給事件清單時，不混進真的檔案
+            return []
+        base = Path(self.events_path) if self.events_path else DEFAULT_EVENTS_PATH
+        return load_crossovers(base.with_name("_crossovers.yaml"))
 
     # ---------- 設定讀取 ----------
     @staticmethod
@@ -190,11 +206,63 @@ class Scheduler:
             plan = json.loads(row["plan_json"])
         else:
             plan = self._generate(char, date_str)
-            await self.db.execute(
-                "INSERT OR REPLACE INTO daily_plans(character_id, date, plan_json) VALUES (?,?,?)",
-                (cid, date_str, json.dumps(plan, ensure_ascii=False)))
+        if "cross" not in plan:       # 新計畫，或升級前就排好的舊計畫：補上角色交集（每個角色算出來都一樣）
+            cross = self._cross_events(cid, date_str)
+            plan["cross"] = [e["id"] for e in cross]
+            plan["events"] = list(plan.get("events") or []) + cross
+            await self._save_plan(cid, date_str, plan)
         self._plans[key] = plan
         return plan
+
+    async def _save_plan(self, cid: str, date_str: str, plan: dict) -> None:
+        await self.db.execute(
+            "INSERT OR REPLACE INTO daily_plans(character_id, date, plan_json) VALUES (?,?,?)",
+            (cid, date_str, json.dumps(plan, ensure_ascii=False)))
+
+    def _cross_events(self, cid: str, date_str: str) -> list[dict]:
+        lib = self.crossover_library
+        if not lib or self.crossover_rate <= 0:
+            return []
+        out = []
+        for ev, rng in pick_for_day(lib, date_str, self.rng_factory,
+                                    lambda e, d: self._day_ok(e, d, self._day_type(d)), self.crossover_rate):
+            name, lo, hi = self._window(ev, rng)       # 時段也是共用的亂數：兩個人記得的時間一樣
+            if cid in ev["texts"]:
+                mine = {"id": f"x_{ev['id']}", "text": ev["texts"][cid],
+                        "effects": _raw(ev.get("effects")).get(cid) or {},
+                        "status": _raw(ev.get("status")).get(cid) or ""}
+                out.append(self._plan_event(mine, "cross", name, lo, hi, 0))
+        return out
+
+    # ---------- 真實天氣 ----------
+    def _weather_ok(self, ev: dict) -> bool:
+        """跟天氣有關的事件：開了真實天氣時，要等天氣真的對上（見 _settle_weather）才算發生。"""
+        return self.weather is None or not ev.get("weather") or ev.get("wx") is True
+
+    async def _settle_weather(self, char, plans: dict[str, dict]) -> None:
+        """時段已經開始的天氣事件：外面真的是那種天氣 → 定案發生（開始時間改成對上的那一刻）；
+        整個時段都對不上 → 定案沒發生。定案寫回計畫，之後不會再變。"""
+        if self.weather is None:
+            return
+        cid, tz, now = _raw(char)["id"], _tz(char), self.clock.now()
+        for ds, plan in plans.items():
+            changed = False
+            for ev in plan.get("events") or []:
+                if not ev.get("weather") or "wx" in ev:
+                    continue
+                lo, hi = self._event_lohi(ev)
+                d = _date.fromisoformat(ds)
+                st, en = _local_ts(d, lo * 60, tz), _local_ts(d, hi * 60, tz)
+                if now < st:
+                    continue
+                ok, at = self.weather.first_match(str(ev["weather"]), st, min(now, en - 1))
+                if ok:
+                    ev["wx"], changed = True, True
+                    ev["lo"] = round(lo + (at - st) / 3600.0, 3)
+                elif now >= en or ev["weather"] == "offline":
+                    ev["wx"], changed = False, True
+            if changed:
+                await self._save_plan(cid, ds, plan)
 
     @staticmethod
     def _window(ev: dict, rng) -> tuple[str, float, float]:
@@ -225,13 +293,16 @@ class Scheduler:
     @staticmethod
     def _plan_event(ev: dict, src: str, name: str, lo: float, hi: float, idx: int) -> dict:
         eff = _effects_of(ev)
-        return {
+        out = {
             "id": str(ev.get("id") or f"{src}{idx}"), "src": src,
             "text": ev.get("text", ""), "window": name, "lo": lo, "hi": hi,
             "mood": eff.get("mood", 0.0), "energy": eff.get("energy", 0.0), "social": eff.get("social", 0.0),
             "effects": eff, "status": str(ev.get("status") or ""),
             "show_when_sleeping": bool(ev.get("show_when_sleeping", False)),
         }
+        if ev.get("weather"):
+            out["weather"] = str(ev["weather"])
+        return out
 
     def _char_opt(self, char, key: str, default=None):
         c = _raw(char)
@@ -357,7 +428,7 @@ class Scheduler:
             d = today + timedelta(days=off)
             plan = plans.get(d.isoformat()) or {}
             for ev in plan.get("events") or []:
-                if not isinstance(ev, dict):
+                if not isinstance(ev, dict) or not self._weather_ok(ev):
                     continue
                 lo, hi = self._event_lohi(ev)
                 st = _local_ts(d, lo * 60, tz)
@@ -402,6 +473,7 @@ class Scheduler:
         for off in (-1, 0, 1):
             ds = (today + timedelta(days=off)).isoformat()
             plans[ds] = await self.plan_for(char, ds)
+        await self._settle_weather(char, plans)
         act = self._resolve(char, at, plans)
         arcs = self.arcs
         if arcs is not None:
@@ -417,14 +489,20 @@ class Scheduler:
     async def today_events(self, char) -> list[str]:
         now = self.clock.now()
         local = datetime.fromtimestamp(now, _tz(char))
-        plan = await self.plan_for(char, local.date().isoformat())
-        yplan = await self.plan_for(char, (local.date() - timedelta(days=1)).isoformat())
+        today, yday = local.date().isoformat(), (local.date() - timedelta(days=1)).isoformat()
+        plan, yplan = await self.plan_for(char, today), await self.plan_for(char, yday)
+        await self._settle_weather(char, {yday: yplan, today: plan})
         out = []
-        for st, _en, ev in self._active(char, now, {(local.date() - timedelta(days=1)).isoformat(): yplan}):
+        for st, _en, ev in self._active(char, now, {yday: yplan}):
             if ev.get("text") and ev["text"] not in out:   # 昨天跨午夜、現在還在生效的
                 out.append(ev["text"])
+        for ev in yplan.get("events") or []:      # 昨天跟其他角色的事：隔天被問起也要記得
+            if ev.get("src") == "cross" and ev.get("text") and ev["text"] not in out:
+                out.append("（昨天）" + ev["text"])
         started = []
         for ev in plan.get("events", []):
+            if not self._weather_ok(ev):
+                continue
             start_h = ev["lo"] if "lo" in ev else WINDOWS.get(ev.get("window"), (0, 0))[0]
             if local.hour + local.minute / 60 >= start_h and ev.get("text"):
                 started.append((float(start_h), ev["text"]))

@@ -1,0 +1,267 @@
+# 角色之間的背景交集（檔名以 _ 開頭，不會被當成角色載入）
+#
+# 同一天、同一件事，參與的角色都知道：你問以恆晚餐，他說煮多了拿給小雨；去問小雨，她也記得有這回事。
+# 角色不會真的互傳訊息，也不花模型費用，只是每天用「日期」當種子抽一次。
+# 這裡只寫角色之間的事，不要寫任何使用者的事。
+#
+# 欄位：
+#   id       唯一的英文 snake_case
+#   prob     每天發生機率（再乘上 config.yaml 的 life.crossover_rate）。每個角色一天最多一件
+#   window   發生時段 ["HH:MM","HH:MM"]；開始時間要挑大家都醒著的時候（對照各角色的 schedule）
+#   days     （選填）any / weekday / weekend
+#   months   （選填）只在這些月份
+#   texts    每個角色「自己的說法」，用角色 id 當鍵，至少兩個角色。不要寫「今天」，隔天會自動標成昨天的事
+#   effects  （選填）角色 id → 狀態影響，寫法跟 _events.yaml 一樣
+#   status   （選填）角色 id → Discord 自訂狀態
+
+events:
+  # ───────── 小雨 × 以恆 ─────────
+  - id: yiheng_extra_dinner
+    prob: 0.05
+    window: ["20:15", "23:00"]
+    texts:
+      yiheng: "晚餐煮多了，裝了一盒拿下去給小雨，她看起來又整天沒吃"
+      xiaoyu: "以恆煮太多，拿了一盒晚餐給自己，是熱的，配著吃完了"
+    effects:
+      yiheng: {mood: 0.05, relaxed: 0.1}
+      xiaoyu: {mood: 0.15, hunger: -0.35, touched: 0.25, loneliness: -0.1}
+  - id: yiheng_fix_tablet
+    prob: 0.03
+    window: ["20:30", "23:30"]
+    texts:
+      yiheng: "小雨的繪圖板又抓不到，幫她看了一下，是線鬆了，三十秒修好"
+      xiaoyu: "繪圖板突然沒反應，跑去找以恆，結果只是線沒插好，超丟臉"
+    effects:
+      yiheng: {proud: 0.05}
+      xiaoyu: {shy: 0.25, stress: -0.1}
+  - id: yiheng_returns_lunchbox
+    prob: 0.03
+    window: ["20:00", "22:30"]
+    texts:
+      xiaoyu: "把洗好的便當盒拿去還以恆，順便在便條紙上畫了一隻貓貼上去"
+      yiheng: "小雨來還便當盒，上面貼了一張她畫的貓，就先貼在冰箱上了"
+    effects:
+      xiaoyu: {shy: 0.15, mood: 0.1}
+      yiheng: {mood: 0.12, touched: 0.2}
+
+  # ───────── 小雨 × 阿晴 ─────────
+  - id: late_snack_together
+    prob: 0.05
+    window: ["21:20", "23:00"]
+    texts:
+      ahqing: "拉小雨一起叫了鹹酥雞，兩個人坐在樓梯間吃完"
+      xiaoyu: "被阿晴拉去樓梯間一起吃鹹酥雞，聽她講了一堆學校的事"
+    effects:
+      ahqing: {mood: 0.15, hunger: -0.4, playful: 0.15}
+      xiaoyu: {mood: 0.15, hunger: -0.4, loneliness: -0.2}
+  - id: ahqing_model_for_xiaoyu
+    prob: 0.03
+    window: ["21:15", "22:50"]
+    texts:
+      xiaoyu: "請阿晴擺幾個跳舞的動作當參考，她擺到一半自己跳起來"
+      ahqing: "去當小雨的人體模特兒，被畫得超好看，一直叫她傳檔案給自己"
+    effects:
+      xiaoyu: {mood: 0.1, playful: 0.2}
+      ahqing: {proud: 0.25, excitement: 0.2}
+  - id: meiqiu_escape
+    prob: 0.025
+    window: ["21:10", "22:40"]
+    texts:
+      xiaoyu: "煤球趁開門溜出去，嚇死了，還好被阿晴在樓梯間抱住"
+      ahqing: "在樓梯間抓到偷跑出來的煤球，抱著牠不想還給小雨"
+    effects:
+      xiaoyu: {anxiety: 0.2, touched: 0.15}
+      ahqing: {mood: 0.15, playful: 0.15}
+
+  # ───────── 小雨 × 芸姐 ─────────
+  - id: yunjie_extra_cookie
+    prob: 0.05
+    days: weekday
+    window: ["12:15", "14:20"]
+    texts:
+      yunjie: "小雨來買熱可可，臉色好差，偷塞了一塊餅乾還唸了她兩句"
+      xiaoyu: "去買熱可可又被芸姐唸太晚睡，袋子裡多了一塊餅乾"
+    effects:
+      yunjie: {mood: 0.05}
+      xiaoyu: {mood: 0.12, touched: 0.2}
+  - id: menu_drawing
+    prob: 0.03
+    window: ["15:00", "17:30"]
+    days: weekday
+    texts:
+      yunjie: "拜託小雨畫店裡小黑板的插圖，她畫了豆花戴廚師帽，可愛到捨不得擦"
+      xiaoyu: "去幫芸姐畫店裡的小黑板，畫了戴廚師帽的豆花，她高興到請自己吃磅蛋糕"
+    effects:
+      yunjie: {mood: 0.2, excitement: 0.1}
+      xiaoyu: {proud: 0.3, mood: 0.15}
+
+  # ───────── 小雨 × 柏宇 ─────────
+  - id: convenience_store_night
+    prob: 0.05
+    window: ["00:45", "02:30"]
+    texts:
+      xiaoyu: "半夜在超商遇到柏宇，兩個人站在微波爐前小聲聊了一下新番"
+      boyu: "半夜去超商遇到小雨，聊了一下這季的番，回家才發現忘記拿御飯糰"
+    effects:
+      xiaoyu: {mood: 0.08, loneliness: -0.1}
+      boyu: {mood: 0.1, shy: 0.2}
+  - id: boyu_asks_drawing
+    prob: 0.025
+    window: ["20:00", "23:30"]
+    texts:
+      boyu: "鼓起勇氣跟小雨說她網路上那張圖很厲害，講完就逃回房間了"
+      xiaoyu: "柏宇突然說看過自己的圖、覺得很厲害，還沒說謝謝他就跑掉了"
+    effects:
+      boyu: {shy: 0.35, excitement: 0.1}
+      xiaoyu: {touched: 0.25, shy: 0.15, proud: 0.15}
+
+  # ───────── 阿晴 × 以恆 ─────────
+  - id: ahqing_laptop_crash
+    prob: 0.04
+    window: ["21:15", "22:45"]
+    texts:
+      ahqing: "報告打到一半筆電當掉，抱著電腦衝去五樓找以恆，檔案有救回來"
+      yiheng: "阿晴抱著筆電來敲門，救回她的報告之後，叫她記得存雲端"
+    effects:
+      ahqing: {stress: 0.1, touched: 0.2}
+      yiheng: {proud: 0.1, energy: -0.05}
+  - id: stairs_chatter
+    prob: 0.04
+    days: weekday
+    window: ["07:40", "09:00"]
+    texts:
+      ahqing: "出門在樓梯間遇到以恆，一路講到樓下，他大概只回了三個字"
+      yiheng: "早上在樓梯間被阿晴攔下來講話，聽完一整集她追的劇"
+    effects:
+      ahqing: {mood: 0.08, playful: 0.1}
+      yiheng: {energy: -0.03, mood: 0.03}
+  - id: wifi_down
+    prob: 0.02
+    window: ["21:30", "22:50"]
+    texts:
+      ahqing: "房間網路突然斷掉，跑去問以恆，結果是自己踢到插頭"
+      yiheng: "阿晴說網路壞了，下去看，是她自己踢到插頭"
+    effects:
+      ahqing: {shy: 0.15, playful: 0.1}
+      yiheng: {playful: 0.1}
+
+  # ───────── 阿晴 × 芸姐 ─────────
+  - id: leftover_cake
+    prob: 0.05
+    days: weekend
+    window: ["17:15", "20:00"]
+    texts:
+      ahqing: "收店前跑去找芸姐，蹭到一塊賣剩的磅蛋糕，順便幫忙把椅子收好"
+      yunjie: "阿晴又來蹭賣剩的蛋糕，還幫忙收了椅子，嘴真的很甜"
+    effects:
+      ahqing: {mood: 0.15, hunger: -0.2}
+      yunjie: {mood: 0.12}
+  - id: douhua_babysit
+    prob: 0.03
+    days: weekend
+    window: ["17:30", "20:30"]
+    texts:
+      yunjie: "請阿晴幫忙帶豆花出去跑一圈，回來一人一狗都累癱了"
+      ahqing: "幫芸姐帶豆花出去跑，結果是自己被狗遛"
+    effects:
+      yunjie: {relaxed: 0.2}
+      ahqing: {mood: 0.2, soreness: 0.1, playful: 0.15}
+
+  # ───────── 阿晴 × 柏宇 ─────────
+  - id: ahqing_invites_boyu
+    prob: 0.04
+    window: ["21:15", "22:45"]
+    texts:
+      ahqing: "又去敲柏宇的門揪他來看成果發表，他說會考慮，應該就是不會來"
+      boyu: "被阿晴敲門揪去看熱舞成發，嚇到只說得出「會考慮」"
+    effects:
+      ahqing: {playful: 0.15}
+      boyu: {anxiety: 0.15, shy: 0.25}
+  - id: rhythm_game_battle
+    prob: 0.025
+    window: ["21:30", "22:50"]
+    texts:
+      ahqing: "跟柏宇比音遊，本來以為會跳舞就會贏，結果被電爆"
+      boyu: "阿晴說要比音遊，贏了她三場，她說要回去練，有點好笑"
+    effects:
+      ahqing: {mood: 0.1, excitement: 0.15}
+      boyu: {proud: 0.3, mood: 0.15}
+
+  # ───────── 以恆 × 芸姐 ─────────
+  - id: morning_americano_chat
+    prob: 0.05
+    days: weekday
+    window: ["07:50", "09:00"]
+    texts:
+      yunjie: "以恆來外帶美式，聊了兩句新到的豆子，他難得講超過三句話"
+      yiheng: "買咖啡的時候跟芸姐聊了一下新到的豆子，差點錯過捷運"
+    effects:
+      yunjie: {mood: 0.06}
+      yiheng: {mood: 0.08}
+  - id: braised_pork_trade
+    prob: 0.035
+    window: ["19:30", "21:45"]
+    texts:
+      yiheng: "滷了一鍋肉，分一盒給芸姐，換到半磅豆子，合理"
+      yunjie: "以恆拿了一盒滷肉來，滷得比自己的還好，有點不甘心，回了他半磅豆子"
+    effects:
+      yiheng: {mood: 0.12, proud: 0.15}
+      yunjie: {mood: 0.1, hunger: -0.3}
+
+  # ───────── 以恆 × 柏宇 ─────────
+  - id: yiheng_feeds_boyu
+    prob: 0.05
+    window: ["20:00", "22:30"]
+    texts:
+      yiheng: "塞了一盒便當給柏宇，叫他把泡麵放下"
+      boyu: "手上的泡麵被以恆學長換成便當，有青菜，還是吃完了"
+    effects:
+      yiheng: {mood: 0.05}
+      boyu: {hunger: -0.4, touched: 0.25}
+  - id: resume_advice
+    prob: 0.03
+    window: ["20:30", "23:00"]
+    texts:
+      yiheng: "幫柏宇看履歷，把「熟悉各種技術」整行刪掉，其他還不錯"
+      boyu: "請以恆學長看履歷，被刪掉一整行，不過他說其他地方還不錯，有點開心"
+    effects:
+      yiheng: {focus: 0.1}
+      boyu: {anxiety: 0.05, proud: 0.2}
+
+  # ───────── 芸姐 × 柏宇 ─────────
+  - id: boyu_first_meal
+    prob: 0.045
+    days: weekday
+    window: ["12:30", "14:20"]
+    texts:
+      yunjie: "柏宇下午才來買第一餐，唸了他幾句，多夾了一份生菜"
+      boyu: "去芸姐店裡買第一餐，點餐講太小聲重講兩次，還被多塞了一堆生菜"
+    effects:
+      yunjie: {mood: 0.03}
+      boyu: {shy: 0.2, hunger: -0.3}
+
+  # ───────── 三個人以上 ─────────
+  - id: rooftop_hotpot
+    prob: 0.02
+    days: weekend
+    months: [11, 12, 1, 2]
+    window: ["19:30", "22:00"]
+    texts:
+      yiheng: "在五樓煮火鍋，阿晴帶了三包丸子，小雨帶了煤球，柏宇只帶了自己"
+      ahqing: "去以恆家吃火鍋，小雨跟柏宇都來了，柏宇居然自己說要再來一碗"
+      xiaoyu: "去以恆家吃火鍋，煤球一直想跳上桌，好久沒有這麼多人一起吃飯"
+      boyu: "被抓去以恆學長家吃火鍋，小雨跟阿晴都在，本來很緊張，後來吃了三碗"
+    effects:
+      yiheng: {mood: 0.2, energy: -0.05}
+      ahqing: {mood: 0.25, excitement: 0.15, hunger: -0.5}
+      xiaoyu: {mood: 0.25, loneliness: -0.3, hunger: -0.5}
+      boyu: {mood: 0.2, loneliness: -0.3, hunger: -0.5}
+  - id: package_rescue
+    prob: 0.03
+    window: ["21:15", "22:50"]
+    texts:
+      boyu: "鋼彈包裹被誤收到樓上，阿晴拿下來給自己，還一直問裡面是什麼，解釋了十分鐘"
+      ahqing: "柏宇的包裹送錯到樓上，拿去還他，聽他講鋼彈講了十分鐘，他眼睛會發光欸"
+    effects:
+      boyu: {excitement: 0.2, shy: 0.15}
+      ahqing: {mood: 0.08, curious: 0.15}

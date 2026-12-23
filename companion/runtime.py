@@ -110,7 +110,8 @@ async def build_context(overrides: dict | None = None, *, seed: int | None = Non
     sched = Scheduler(db, clock, rng_factory=lambda s: random.Random(s),
                       events_path=str(Path(cfg.paths.characters) / "_events.yaml"),
                       max_events_per_day=int(life.get("max_events_per_day", 4)),
-                      event_rate=float(life.get("event_rate", 1.0)))
+                      event_rate=float(life.get("event_rate", 1.0)),
+                      crossover_rate=float(life.get("crossover_rate", 1.0)))
     state = StateEngine(db, clock, rng, sched)
     rel = RelationshipStore(db, clock)
     mem = MemorySystem(db, llm, clock, rng, cfg)
@@ -118,6 +119,8 @@ async def build_context(overrides: dict | None = None, *, seed: int | None = Non
     ctx = AppContext(cfg=cfg, db=db, llm=llm, clock=clock, rng=rng, access=access, state=state,
                      rel=rel, sched=sched, mem=mem, characters=chars)
     ctx.paused = False
+    from companion.state.weather import Weather
+    ctx.weather = sched.weather = Weather.from_config(cfg, clock)   # weather.enabled: false → None（照月份估）
     vcfg = cfg.get("vision")
     if vcfg is not None and vcfg.get("enabled", True):
         from companion.vision import Vision
@@ -397,6 +400,8 @@ async def run_discord(ctx: AppContext) -> None:
     tasks.append(asyncio.create_task(state_tick_loop(ctx)))
     tasks.append(asyncio.create_task(scheduled_poll_loop(ctx, _make_sender_for(slots, ctx))))
     tasks.append(asyncio.create_task(reminder_loop(ctx, _make_sender_for(slots, ctx)), name="reminders"))
+    if getattr(ctx, "weather", None) is not None:
+        tasks.append(asyncio.create_task(ctx.weather.loop(), name="weather"))
     try:
         from companion import backup as _backup
         tasks.append(asyncio.create_task(_backup.backup_loop(ctx.cfg), name="db-backup"))

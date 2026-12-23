@@ -125,7 +125,9 @@ class MemorySystem:
         return await self.store.history(char_id, None if any_user else user_id, memory_id)
 
     async def forget_all(self, char_id: str, user_id: int) -> int:
-        """只清 memories 與快取；core_profiles / diaries / messages 不動。"""
+        """清 memories 與快取，以及「跟這個人說過哪些心事」；core_profiles / diaries / messages 不動。"""
+        for kind in ("secret", "wind", "wxhint"):
+            await self.store.db.execute("DELETE FROM kv WHERE key=?", (f"{kind}:{char_id}:{user_id}",))
         return await self.store.forget_all(char_id, user_id)
 
     async def reembed_all(self) -> int:

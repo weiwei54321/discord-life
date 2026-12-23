@@ -26,6 +26,7 @@ CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, character_id TEXT, s
  category TEXT, content TEXT, keywords TEXT, importance INT, sensitivity TEXT, emotion TEXT, created_at REAL,
  updated_at REAL, last_accessed_at REAL, access_count INT DEFAULT 0, superseded_by INT, embedding BLOB,
  embedding_model TEXT, due_at REAL, followup_question TEXT, followup_done INT DEFAULT 0);
+CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE core_profiles(character_id TEXT, user_id INT, content TEXT, updated_at REAL,
  PRIMARY KEY(character_id,user_id));
 CREATE TABLE diaries(id INTEGER PRIMARY KEY AUTOINCREMENT, character_id TEXT, user_id INT, period TEXT,

@@ -21,6 +21,9 @@
 #   tags      角色至少要符合其中一個（any = 所有人）
 #   days      （選填）any / weekday / weekend
 #   months    （選填）只在這些月份發生，例如颱風 [7, 8, 9, 10]
+#   weather   （選填）外面真的是這種天氣才會發生（config.yaml 的 weather 有開時）。整個時段都對不上就當作沒這件事：
+#             rain 下雨｜heavy_rain 大雨｜thunder 打雷｜after_rain 雨剛停｜dry 沒下雨｜clear 晴朗｜typhoon 颱風等級的風雨
+#             cold_wave 12 度以下｜cool 體感 18 度以下｜hot 體感 33 度以上｜offline 開了真實天氣就不會發生（放颱風假、地震，查不到真假）
 #   excludes  （選填）同一天不能一起發生的事件 id
 #
 # 標籤字彙（固定）：any student worker office freelancer creative pet cat dog night_owl early_bird
@@ -238,6 +241,7 @@ events:
 
   - id: sunburn
     text: "出門忘記擦防曬，手臂被曬到又紅又痛"
+    weather: clear
     prob: 0.01
     window: ["13:00", "23:00"]
     effects: {sickness: 0.1, irritability: 0.1, sweaty: 0.25}
@@ -255,6 +259,7 @@ events:
   # ───────── 天氣與季節 ─────────
   - id: rain_no_umbrella
     text: "下大雨沒帶傘，全身淋成落湯雞"
+    weather: rain
     prob: 0.018
     window: ["12:00", "20:00"]
     effects: {mood: -0.15, irritability: 0.2, sickness: 0.05, chilly: 0.25}
@@ -264,6 +269,7 @@ events:
 
   - id: typhoon
     text: "颱風來了，外面風雨很大，只能窩在家"
+    weather: typhoon
     prob: 0.013
     window: ["00:00", "23:59"]
     effects: {boredom: 0.2, anxiety: 0.1}
@@ -274,6 +280,7 @@ events:
 
   - id: typhoon_day_off
     text: "放颱風假！突然多出一天假"
+    weather: offline
     prob: 0.006
     window: ["06:00", "23:59"]
     effects: {mood: 0.3, excitement: 0.3, stress: -0.2, relaxed: 0.25, playful: 0.2}
@@ -285,6 +292,7 @@ events:
 
   - id: earthquake
     text: "剛剛地震搖好大，嚇了一跳"
+    weather: offline
     prob: 0.007
     effects: {anxiety: 0.25, excitement: 0.1}
     status: "😱 剛剛地震"
@@ -307,6 +315,7 @@ events:
 
   - id: cold_wave
     text: "寒流來，冷到不想離開被窩"
+    weather: cold_wave
     prob: 0.03
     window: ["00:00", "23:59"]
     effects: {energy: -0.1, sleepiness: 0.15, mood: -0.05, chilly: 0.45}
@@ -317,6 +326,7 @@ events:
 
   - id: hot_humid
     text: "天氣悶熱到爆，整個人黏黏的"
+    weather: hot
     prob: 0.03
     window: ["10:00", "20:00"]
     effects: {irritability: 0.2, energy: -0.1, sweaty: 0.45}
@@ -326,6 +336,7 @@ events:
 
   - id: nice_weather_walk
     text: "天氣很好，出去散步了一下，心情很好"
+    weather: clear
     prob: 0.022
     window: ["09:00", "18:00"]
     effects: {mood: 0.2, energy: 0.05, stress: -0.1, relaxed: 0.3}
@@ -334,6 +345,7 @@ events:
 
   - id: plum_rain
     text: "梅雨季一直下雨，衣服都晾不乾"
+    weather: rain
     prob: 0.04
     window: ["08:00", "23:00"]
     effects: {mood: -0.1, irritability: 0.1, boredom: 0.1}
@@ -350,6 +362,7 @@ events:
 
   - id: thunderstorm
     text: "下午突然下起西北雨，雷打得超大聲"
+    weather: thunder
     prob: 0.02
     window: ["14:00", "18:00"]
     effects: {anxiety: 0.05, mood: -0.05}
@@ -359,6 +372,7 @@ events:
 
   - id: chilly_morning
     text: "早上突然變冷，衣服穿太少一直發抖"
+    weather: cool
     prob: 0.013
     window: ["06:00", "13:00"]
     effects: {sickness: 0.05, irritability: 0.1, chilly: 0.4}
@@ -367,6 +381,7 @@ events:
 
   - id: rainbow
     text: "雨停之後看到彩虹，趕快拍了照"
+    weather: after_rain
     prob: 0.005
     window: ["14:00", "20:00"]
     effects: {mood: 0.15, excitement: 0.1}
@@ -464,6 +479,7 @@ events:
 
   - id: aircon_broke
     text: "冷氣壞了，熱到睡不著"
+    weather: hot
     prob: 0.005
     window: ["20:00", "06:00"]
     effects: {irritability: 0.25, sleepiness: 0.1, sweaty: 0.45}
@@ -543,6 +559,7 @@ events:
 
   - id: hot_pot
     text: "天氣冷冷的去吃火鍋，好幸福"
+    weather: cool
     prob: 0.015
     window: ["18:00", "22:30"]
     effects: {mood: 0.2, hunger: -0.35, chilly: -0.3, relaxed: 0.15}
@@ -664,6 +681,7 @@ events:
 
   - id: youbike_ride
     text: "騎 YouBike 去河堤吹風，好舒服"
+    weather: dry
     prob: 0.01
     window: ["15:00", "21:00"]
     effects: {mood: 0.2, energy: 0.05, stress: -0.1, relaxed: 0.3}
@@ -1160,6 +1178,7 @@ events:
 
   - id: hiking
     text: "去爬山，山上的風景好美"
+    weather: dry
     prob: 0.015
     window: ["07:00", "17:00"]
     effects: {mood: 0.25, energy: -0.15, stress: -0.2, soreness: 0.4, proud: 0.25, relaxed: 0.15}
@@ -1169,6 +1188,7 @@ events:
 
   - id: beach_sunset
     text: "去海邊吹風看夕陽"
+    weather: clear
     prob: 0.006
     window: ["15:00", "20:00"]
     effects: {mood: 0.25, stress: -0.15, relaxed: 0.35}
@@ -1192,6 +1212,7 @@ events:
 
   - id: morning_jog
     text: "一早去河濱慢跑，流了一身汗很舒服"
+    weather: dry
     prob: 0.015
     window: ["06:00", "10:00"]
     effects: {mood: 0.15, energy: 0.1, stress: -0.1, proud: 0.2, sweaty: 0.1}
@@ -1233,6 +1254,7 @@ events:
 
   - id: dog_walk_park
     text: "帶狗去公園散步，牠玩得超開心"
+    weather: dry
     prob: 0.03
     window: ["16:00", "21:00"]
     effects: {mood: 0.2, energy: 0.05, social: 0.05, playful: 0.25}
@@ -1307,6 +1329,7 @@ events:
 
   - id: lost_umbrella
     text: "傘又忘在店裡了，這個月第三把"
+    weather: rain
     prob: 0.007
     window: ["10:00", "22:00"]
     effects: {irritability: 0.1, mood: -0.05}

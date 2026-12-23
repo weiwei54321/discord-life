@@ -298,3 +298,13 @@ commands.py：`/settings birthday:MM-DD`、`/debug tension`、`/debug arc`、`/a
 - kv：`remnote:<char>:<uid>:<channel>`（還沒跟對方講的結果）、`remask:…`（在等對方說時間）。decision_log 不寫提醒內容。
 - `DiscordSender.ping_user_id`（下一則訊息標註此人）、`refresh_member(guild_id)`。
 - `Pipeline._wait_reply`：回覆前的等待，對方又傳新訊息就立刻結束。
+
+## v10 增補（角色交集 / 真實天氣 / 自然收尾 / 心事 / 溫和關心 / 吃醋 / 開發者指令；DB 版本不變，仍是 v7）
+- `state/crossover.py`：`load_crossovers(path)`、`pick_for_day(library, date, rng_factory, day_ok, rate)`；只用日期當種子，所有角色算出同一份。每日計畫多一個鍵 `cross`（有 = 算過了，舊計畫讀到時補上），事件 `src="cross"`、id 前綴 `x_`。`Scheduler(..., crossovers=None, crossover_rate=1.0)`。
+- `state/weather.py`：`Weather.from_config(cfg, clock)`、`refresh()`、`loop()`；同步查詢 `temp_at` `matches(kind, at)` `first_match` `rain_soon` `describe`。不知道一律回 None／空字串。`ctx.weather = sched.weather`（可為 None）。事件的 `weather` 鍵由 `Scheduler._settle_weather` 定案，寫回計畫的 `wx: true|false`，定案後不變。
+- `behavior/life.py`：LifeMixin（Pipeline 繼承）。`_life_hints(...) -> (提示, meta)` 一輪最多一件；`_life_sent` 在真的送出後才記錄。對方難過、吵架中、道歉、伺服器裡一律不做。`force_life(char_id, uid, kind)`。
+- 心事：角色 yaml `secrets: [{id, when: {trust, familiarity, stage}, surface, text, keys}]`。沒解鎖時模型只看得到 surface；伺服器的提示詞完全不含心事。
+- `Msg.talking_to`（在跟哪個別的角色說話）、`AppContext.bot_ids`（bot 帳號 id → 角色 id）、`_respond(..., chime_hint="")`。
+- kv：`wind:<char>:<uid>`、`secret:<char>:<uid>`、`wxhint:<char>:<uid>`（forget-all 會清）、`care:<uid>`、`jealous:<uid>`（只有時間，所有角色共用）。
+- decision_log 新增：`life_wind_down` `life_care` `life_weather` `secret_told` `secret_not_yet` `jealous`（都不含對話內容）。
+- `dev_tools.py`：`/dev`、`/debug weather|crossover|secrets|care|log|prompt` 的實作；`commands.py` 只做註冊與 owner 檢查。`Pipeline._last_prompt` 只留在記憶體。

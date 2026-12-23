@@ -77,6 +77,15 @@ async def collect(ctx, char, user_id: int) -> dict:
         events = await ctx.sched.today_events(char)
     except Exception:
         events = []
+    wx = getattr(ctx, "weather", None)
+    weather = wx.describe(now) if wx is not None else ""
+    secrets = None
+    try:
+        items = await ctx.pipeline.secret_progress(char, user_id, rel)
+        if items:
+            secrets = (sum(1 for s in items if s["told_at"]), len(items))
+    except Exception:
+        pass
     arc = None
     arcs = getattr(ctx, "arcs", None)
     if arcs is not None:
@@ -230,7 +239,7 @@ async def collect(ctx, char, user_id: int) -> dict:
         "rel": {"affection": rel.affection, "trust": rel.trust, "familiarity": rel.familiarity,
                 "longing": rel.longing, "tension": float(getattr(rel, "tension", 0.0) or 0.0),
                 "stage": rel.stage, "msg_count": rel.msg_count, "last": rel.last_interaction_at},
-        "events": events, "arc": arc, "quiet": quiet, "user_tz": user_tz_name,
+        "weather": weather, "secrets": secrets, "events": events, "arc": arc, "quiet": quiet, "user_tz": user_tz_name,
         "timeline": timeline,
         "chime": {"plain": chime_plain, "interest": chime_hit, "interest_word": interests[0] if interests else ""},
         "proactive": {"expected_24h": min(exp_proactive, float(max_day)), "raw_expected": exp_proactive,
@@ -287,6 +296,8 @@ def render_text(d: dict) -> str:
         f"正在：{a['label'] or a['name']}（{a['name']}，可回覆程度 {a['availability']:.2f}，狀態 {a['presence']}）"
         f"，到 <t:{int(a['until'])}:t>",
     ]
+    if d.get("weather"):
+        lines.append("天氣：" + d["weather"])
     if d["events"]:
         lines.append("今天：" + "；".join(d["events"])[:300])
     act_ev = [e for e in d.get("active_events") or [] if e.get("text")]
@@ -306,7 +317,8 @@ def render_text(d: dict) -> str:
         f"`想念 {_bar(r['longing'])} {r['longing']:.2f}`",
         f"`張力 {_bar(r['tension'])} {r['tension']:.2f}`",
         f"階段 {r['stage']}，共 {r['msg_count']} 則"
-        + (f"，上次互動 <t:{int(r['last'])}:R>" if r["last"] else ""),
+        + (f"，上次互動 <t:{int(r['last'])}:R>" if r["last"] else "")
+        + (f"，心事說了 {d['secrets'][0]}/{d['secrets'][1]} 段" if d.get("secrets") else ""),
         "",
         "**預估**（假設之後沒有新訊息、不含隨機擾動）",
     ]

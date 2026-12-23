@@ -11,6 +11,7 @@ from datetime import datetime
 
 from companion.behavior import decide
 from companion.behavior.human import HumanMixin
+from companion.behavior.life import LifeMixin
 from companion.behavior.postprocess import PLAN_LIMITS, postprocess
 from companion.behavior.proactive import KIND_HINTS, hazard_probability, in_quiet_hours
 from companion.behavior.reminding import RemindMixin
@@ -56,7 +57,7 @@ def _is_q(s: str) -> bool:
     return "？" in s or "?" in s
 
 
-class Pipeline(HumanMixin, RemindMixin):
+class Pipeline(HumanMixin, RemindMixin, LifeMixin):
     def __init__(self, ctx: AppContext):
         self.ctx = ctx
         self.cfg = ctx.cfg
@@ -88,6 +89,7 @@ class Pipeline(HumanMixin, RemindMixin):
             rel_desc = self.ctx.rel.describe(char, rel)
         except Exception:
             log.debug("rel.describe unavailable", exc_info=True)
+        state_desc = "\n".join(x for x in (self._weather_line(), state_desc) if x)
         return state_desc, rel_desc
 
     async def _user_settings(self, user_id: int) -> dict:
@@ -388,7 +390,7 @@ class Pipeline(HumanMixin, RemindMixin):
         await self._respond(char, batch, sender, mode="normal", log_user=True)
 
     async def _respond(self, char: Obj, batch: list[Msg], sender: Sender, *, mode: str, log_user: bool,
-                       late_info: dict | None = None) -> bool:
+                       late_info: dict | None = None, chime_hint: str = "") -> bool:
         ctx = self.ctx
         if not batch:
             return False
@@ -550,11 +552,15 @@ class Pipeline(HumanMixin, RemindMixin):
         except Exception:
             events = []
         state_desc, rel_desc = await self._describe(char, state, rel)
+        if not in_guild:       # 心事只在私訊裡存在；伺服器的提示詞完全不會出現
+            rel_desc = "\n".join(x for x in (rel_desc, await self._secret_context(char, uid, rel)) if x)
         now_local = clock.local(self._tz(char))
         forced = "short" if mode in ("chime", "wake") else None
         plan = self.choose_plan(appraisal, batch_text, state, rng, forced)
         plan = self._plan_tension(plan, rel, appraisal, rng)
         hints = self._hints(history, char, now_local, appraisal, mode, woke)
+        if chime_hint:         # 不是一般插話：換掉「看到想插一句」那句
+            hints[-1] = chime_hint
         serious = appraisal.distress_level >= 0.7    # 對方很難過時不管重複，該說的話（例如求助資訊）可以再說
         own = [] if serious else await self._own_rows(char, scope)
         rep_hints, events, habit = self._repeat_hints(char, own, state, events, batch_text=batch_text,
@@ -581,6 +587,14 @@ class Pipeline(HumanMixin, RemindMixin):
             hints += await self._reminder_context(char, uid, last, settings, batch_text)
         tool_names = self._tool_names(appraisal, batch, mode)
         tools_on = bool(tool_names and self._tool_allowed(history, batch))
+        life_hints, life_meta = await self._life_hints(
+            char, uid, rel, state, activity, appraisal, batch_text, mode=mode, in_guild=in_guild, scope=scope,
+            now_local=now_local, busy=reminding or tools_on, turns=len(history))
+        hints += life_hints
+        if life_meta.get("kind") == "wind_down":
+            plan, followups = "short", []         # 要收尾了，就別再問東問西
+        elif life_meta.get("plan") and plan == "short":
+            plan = life_meta["plan"]
         media = getattr(ctx, "media", None)
         offer = None
         if media is not None:
@@ -595,6 +609,7 @@ class Pipeline(HumanMixin, RemindMixin):
             history=history, batch_text=batch_text, in_guild=in_guild, tool_enabled=tools_on, **media_kw)
         params, reasoning = await self._llm_params(char, state, plan, history,
                                                    [user_name] + [m.author_name for m in batch], habit)
+        self.__dict__.setdefault("_last_prompt", {})[(char.id, uid)] = messages     # /debug prompt 用，只留在記憶體
         n_msgs = len(messages)      # 用過工具時 _chat 會往後加訊息
         try:
             res = await self._chat(char, messages, params, reasoning, tool_names if tools_on else None, uid,
@@ -630,6 +645,8 @@ class Pipeline(HumanMixin, RemindMixin):
         await after(len(sent))
         if sent and rem_meta:
             await self._reminder_clear(char, uid, last.channel_id, rem_meta)
+        if sent and life_meta:
+            await self._life_sent(char, uid, life_meta, sent)
         if sent and followups and any(_is_q(s) for s in sent):
             for f in followups:
                 try:
@@ -831,6 +848,7 @@ class Pipeline(HumanMixin, RemindMixin):
         except Exception:
             events = []
         state_desc, rel_desc = await self._describe(char, state, rel)
+        rel_desc = "\n".join(x for x in (rel_desc, await self._secret_context(char, user_id, rel)) if x)
         now_local = clock.local(self._tz(char))
         hints = [KIND_HINTS.get(kind, KIND_HINTS["miss_you"]), "這是你主動傳的訊息，對方沒有剛說話；不要提到這是提示或任務。"]
         plan = "short"
@@ -957,6 +975,8 @@ class Pipeline(HumanMixin, RemindMixin):
                 if kind in ("good_morning", "good_night") and any(
                         x["decision"] == f"proactive_sent:{kind}" for x in rows):
                     kind = "miss_you"
+                if kind == "miss_you" and await self._is_lean(char, uid):
+                    kind = "share_life"        # 已經很黏了：聊聊生活就好，不再說想你
                 await self._decision(char, uid, "proactive_trigger", kind=kind, score=round(score, 3), p=round(p, 3))
                 await self.proactive(char, uid, kind, make_sender(uid))
             except Exception:
@@ -979,6 +999,7 @@ class Pipeline(HumanMixin, RemindMixin):
                                     content=m.content, discord_msg_id=m.discord_id, scope_key=scope)
         activity = await ctx.sched.current_activity(char)
         if activity.name == "sleep":
+            self._note_talk(char, batch)
             return False
         try:
             soft = float(_sub(_sub(cfg, "budget"), "daily_budget_usd", 0.5)) * float(
@@ -993,6 +1014,9 @@ class Pipeline(HumanMixin, RemindMixin):
         mine = [r for r in rows if r.get("role") == "assistant"]
         since = (clock.now() - mine[-1]["created_at"]) / 60.0 if mine else 1e9
         text = " ".join(m.content for m in batch)
+        jealous = await self._jealous_hint(char, batch, state, rel, activity, since)
+        if jealous:
+            return await self._respond(char, batch, sender, mode="chime", log_user=False, chime_hint=jealous)
         p = decide.chime_in_probability(char, state, rel, text, since, cfg)
         roll = rng.random()
         if roll >= p:

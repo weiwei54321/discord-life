@@ -16,7 +16,7 @@ from state_helpers import FakeClock, FakeDB, make_char, rng_factory, ts
 ROOT = Path(__file__).resolve().parents[1]
 LIB_PATH = ROOT / "characters" / "_events.yaml"
 ALLOWED_KEYS = {"id", "text", "prob", "window", "effects", "status", "tags", "days", "excludes",
-                "months", "show_when_sleeping"}
+                "months", "show_when_sleeping", "weather"}
 
 
 def run(c):
@@ -82,6 +82,8 @@ def test_library_entries_valid(lib):
         if "status" in e:
             st = e["status"]
             assert 2 <= len(st) <= 20 and not st[0].isalnum(), e["id"]   # 表情符號開頭
+        from companion.state.weather import KINDS
+        assert e.get("weather", "rain") in KINDS, e["id"]
         assert e.get("days", "any") in ("any", "weekday", "weekend")
         for m in e.get("months", []):
             assert 1 <= int(m) <= 12
@@ -279,7 +281,7 @@ def test_old_format_stored_plan_still_works():
                   event_library=[ev("new", status="✨ 新的")])
     act = run(s.current_activity(ch))
     assert act.status == ""          # 舊計畫沒有 status
-    assert run(s.plan_for(ch, "2026-12-21")) == old
+    assert run(s.plan_for(ch, "2026-12-21")) == {**old, "cross": []}     # 只多了「交集算過了」的記號
     assert s.event_effects(ch, ts(2026, 12, 21, 15)) == pytest.approx({"mood": -0.2, "energy": -0.1})
     assert s.event_effects(ch, ts(2026, 12, 21, 19)) == pytest.approx({"mood": 0.1})
     assert run(s.today_events(ch)) == ["今天被主管盯", "舊格式沒 lo"]

@@ -301,7 +301,7 @@ def register(bot, ctx, char) -> None:
                     log.exception("media purge failed")
             return f"已忘掉 {n} 條{reminders_txt}{extra}。"
         await interaction.response.send_message(
-            "這會忘掉所有關於你的記憶，也會取消你請我記著的提醒，不能復原。確定嗎？",
+            "這會忘掉所有關於你的記憶（包括跟你說過哪些心事），也會取消你請我記著的提醒，不能復原。確定嗎？",
             ephemeral=True, view=ConfirmView(uid, do))
 
     tree.add_command(memory)
@@ -718,4 +718,118 @@ def register(bot, ctx, char) -> None:
         await _say(interaction, f"{a['arc_id']}：{a['text']}\n階段 {a['phase_idx'] + 1}：{a['phase_text']}"
                                 f"（第 {a['day_index'] + 1}/{a['total_days']} 天）")
 
+    # ---------------- 開發者指令（實作在 dev_tools.py）----------------
+    from companion import dev_tools as dt
+
+    def _char():
+        return (getattr(ctx, "characters", None) or {}).get(cid, char)      # /admin reload 之後用新的設定
+
+    async def _run(interaction, make):
+        """owner 檢查 + 出錯時把原因講出來。make() 回傳文字或 coroutine。"""
+        if not await owner_gate(interaction):
+            return
+        try:
+            out = make()
+            out = await out if asyncio.iscoroutine(out) else out
+        except Exception as e:  # noqa: BLE001
+            log.exception("dev command failed")
+            out = f"失敗：{type(e).__name__}: {e}"
+        await _say(interaction, out)
+
+    @debug.command(name="weather", description="目前抓到的真實天氣")
+    async def debug_weather(interaction: discord.Interaction):
+        await _run(interaction, lambda: dt.weather_text(ctx))
+
+    @debug.command(name="crossover", description="接下來幾天的角色交集（所有角色）")
+    @app_commands.describe(days="看幾天（1~7，預設 3）")
+    async def debug_crossover(interaction: discord.Interaction, days: Optional[int] = 3):
+        await _run(interaction, lambda: dt.crossover_text(ctx, days or 3))
+
+    @debug.command(name="secrets", description="心事說到哪了、下一段要多熟")
+    @app_commands.describe(user="看角色對誰的進度（預設是你）")
+    async def debug_secrets(interaction: discord.Interaction, user: Optional[discord.User] = None):
+        await _run(interaction, lambda: dt.secrets_text(ctx, _char(), (user or interaction.user).id))
+
+    @debug.command(name="care", description="最近兩週的聊天習慣，會不會觸發溫和關心")
+    @app_commands.describe(user="看誰（預設是你）")
+    async def debug_care(interaction: discord.Interaction, user: Optional[discord.User] = None):
+        await _run(interaction, lambda: dt.care_text(ctx, _char(), (user or interaction.user).id))
+
+    @debug.command(name="log", description="最近的決定：為什麼回、為什麼不回、觸發了什麼")
+    @app_commands.describe(count="幾筆（1~30，預設 15）", user="只看某個人")
+    async def debug_log(interaction: discord.Interaction, count: Optional[int] = 15, user: Optional[discord.User] = None):
+        await _run(interaction, lambda: dt.log_text(ctx, _char(), count or 15, user.id if user else None))
+
+    @debug.command(name="prompt", description="上一次回你時，實際送給模型的完整內容")
+    async def debug_prompt(interaction: discord.Interaction):
+        if not await owner_gate(interaction):
+            return
+        import io as _io
+        text = dt.prompt_text(ctx, _char(), interaction.user.id)
+        if not text:
+            return await _say(interaction, "這次開機後我還沒回過你，沒有東西可看。")
+        await interaction.response.send_message(
+            "只有你看得到。裡面有你們的對話和記憶，別轉傳。", ephemeral=True,
+            file=discord.File(_io.BytesIO(text.encode("utf-8")), filename=f"prompt_{cid}.txt"))
+
     tree.add_command(debug)
+
+    # ---------------- /dev ----------------
+    dev = app_commands.Group(name="dev", description="測試用：改數值、觸發行為（owner 專用）")
+
+    @dev.command(name="rel", description="改關係數值（好感/信任/熟悉 0~100，想念 0~1）")
+    @app_commands.describe(key="哪個數值", value="新的值", user="改角色跟誰的關係（預設是你）")
+    @app_commands.choices(key=[app_commands.Choice(name=v[0], value=k) for k, v in dt.REL_KEYS.items()])
+    async def dev_rel(interaction: discord.Interaction, key: str, value: float, user: Optional[discord.User] = None):
+        await _run(interaction, lambda: dt.set_rel(ctx, _char(), (user or interaction.user).id, key, value))
+
+    @dev.command(name="state", description="改角色狀態（心情 -1~1，其他 0~1）")
+    @app_commands.describe(key="哪個狀態", value="新的值")
+    @app_commands.choices(key=[app_commands.Choice(name=v, value=k) for k, v in dt.STATE_ZH.items()])
+    async def dev_state(interaction: discord.Interaction, key: str, value: float):
+        await _run(interaction, lambda: dt.set_state(ctx, _char(), key, value))
+
+    @dev.command(name="event", description="讓一件生活事件或角色交集現在就發生")
+    @app_commands.describe(event="打字搜尋", hours="持續幾小時（預設 2）")
+    async def dev_event(interaction: discord.Interaction, event: str, hours: Optional[float] = 2.0):
+        await _run(interaction, lambda: dt.force_event(ctx, _char(), event, hours or 2.0))
+
+    @dev_event.autocomplete("event")
+    async def dev_event_ac(interaction: discord.Interaction, current: str):
+        if not is_owner(interaction):
+            return []
+        return [app_commands.Choice(name=t[:100], value=i[:100]) for i, t in dt.search_events(ctx, _char(), current)]
+
+    @dev.command(name="trigger", description="下一則訊息一定觸發某個行為（跳過機率和冷卻）")
+    @app_commands.describe(what="哪個行為")
+    @app_commands.choices(what=[app_commands.Choice(name=v, value=k) for k, v in dt.TRIGGERS.items()])
+    async def dev_trigger(interaction: discord.Interaction, what: str):
+        def go():
+            if what == "weather":
+                wx = getattr(ctx, "weather", None)
+                if wx is None or not wx.rain_soon(ctx.clock.now()):
+                    return "現在沒下雨，也沒有快下雨（或還不知道天氣），這個觸發不了。"
+            ctx.pipeline.force_life(cid, interaction.user.id, what)
+            if what == "jealous":
+                return "好。到我可以插話的頻道（/admin channel allow），叫別的角色說句話，我就會酸一下。"
+            return f"好。你下一則私訊會觸發「{dt.TRIGGERS[what]}」（難過、吵架中、要用工具時會先跳過，之後才觸發）。"
+        await _run(interaction, go)
+
+    @dev.command(name="proactive", description="現在就主動私訊你一則")
+    @app_commands.describe(kind="類型")
+    @app_commands.choices(kind=[app_commands.Choice(name=n, value=v) for n, v in (
+        ("分享生活", "share_life"), ("想你", "miss_you"), ("早安", "good_morning"), ("晚安", "good_night"),
+        ("追問之前的事", "follow_up"))])
+    async def dev_proactive(interaction: discord.Interaction, kind: str):
+        def go():
+            uid = interaction.user.id
+            bot._spawn(ctx.pipeline.proactive(_char(), uid, kind, bot.make_dm_sender(uid)))
+            return "好，等一下看私訊。沒收到就用 /debug log 看原因。"
+        await _run(interaction, go)
+
+    @dev.command(name="secret-reset", description="當作還沒說過任何心事")
+    @app_commands.describe(user="對誰（預設是你）")
+    async def dev_secret_reset(interaction: discord.Interaction, user: Optional[discord.User] = None):
+        await _run(interaction, lambda: dt.reset_secrets(ctx, _char(), (user or interaction.user).id))
+
+    tree.add_command(dev)
