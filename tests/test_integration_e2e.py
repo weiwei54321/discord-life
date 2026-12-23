@@ -64,6 +64,7 @@ class Sender:
     async def send(self, text, *, reply_to=None):
         self.sent.append(text); return len(self.sent)
     async def edit(self, msg_id, text): self.sent[msg_id - 1] = text
+    async def delete(self, msg_id): self.__dict__.setdefault("deleted", []).append(msg_id)
     async def react(self, msg_id, emoji): self.sent.append(f"<react {emoji}>")
     def interrupted(self): return False
 

@@ -167,6 +167,9 @@ class FakeSender:
     async def edit(self, mid, text):
         self.edits.append((mid, text))
 
+    async def delete(self, mid):
+        self.__dict__.setdefault("deleted", []).append(mid)
+
     async def react(self, mid, emoji):
         self.reacts.append((mid, emoji))
 

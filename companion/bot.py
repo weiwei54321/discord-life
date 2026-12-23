@@ -300,6 +300,11 @@ class DiscordSender:
         ch = await self._get_channel()
         await ch.get_partial_message(msg_id).edit(content=text)
 
+    async def delete(self, msg_id: int) -> None:
+        """收回自己剛送出的訊息（害羞收回、錯字收回重傳）。失敗會丟例外，pipeline 會退回改字或不收回。"""
+        ch = await self._get_channel()
+        await ch.get_partial_message(int(msg_id)).delete()
+
     async def react(self, msg_id: int, emoji: str) -> None:
         ch = await self._get_channel()
         try:

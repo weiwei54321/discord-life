@@ -177,6 +177,8 @@ class Sender(Protocol):
     async def react(self, msg_id: int, emoji: str) -> None: ...
     # 選用：async def send_media(self, item: dict, *, reply_to: int | None = None) -> int
     # item = {kind: emoji|sticker|library|user|gif, name, ...}；沒實作時 pipeline 以 getattr 退回純文字或略過
+    # 選用：async def delete(self, msg_id: int) -> None
+    # 收回（刪除）自己剛送出的訊息（害羞收回、錯字收回重傳）；沒實作時 pipeline 以 getattr 退回編輯改字或不收回
     def interrupted(self) -> bool: ...   # 送出途中使用者又傳了新訊息
 
 

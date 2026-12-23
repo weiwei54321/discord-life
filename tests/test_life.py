@@ -809,3 +809,22 @@ async def test_settings_city_and_news_command(db, clock, monkeypatch, logged):
     j = inter(5)
     await cmd(bot, "debug", "news").callback(j)
     assert "管理員" in j.response.sent[0][0]
+
+
+@pytest.mark.asyncio
+async def test_debug_and_dev_human(db, clock):
+    """v12：/debug human 每一項都要回得出文字；/dev human 每一種都設得進去。"""
+    ctx = make_ctx(db, clock, arcs=False)
+    c = make_char()
+
+    class _Ret:
+        async def haze_report(self, char_id, uid, limit=20):
+            return ["#1 clear 測試"]
+    ctx.mem.retriever = _Ret()
+    for part in dt.HUMAN_PARTS:
+        out = await dt.human_text(ctx, c, 1, part)
+        assert isinstance(out, str) and out and "不認得" not in out, part
+    for kind in dt.HUMAN_FORCE:
+        assert "下一次" in dt.force_human(ctx, c, 1, kind), kind
+    assert ctx.pipeline._overlook_forced(c.id, 1)
+    assert "不認得" in dt.force_human(ctx, c, 1, "nope")

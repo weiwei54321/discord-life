@@ -233,3 +233,62 @@ def prompt_text(ctx, char, uid: int) -> str:
     if not hit:
         return ""
     return "\n\n".join(f"===== {m.get('role')} =====\n{m.get('content') or m.get('tool_calls') or ''}" for m in hit)
+
+
+# ---------------- 更像真人（v12）：/debug human、/dev human ----------------
+HUMAN_PARTS = {
+    "hesitate": "猶豫／收回／錯字改法",
+    "overlook": "漏看訊息",
+    "mimic": "學你說話／越熟越隨便",
+    "rhythm": "你的作息",
+    "memory": "記憶清楚程度",
+    "opinion": "主見／被敷衍",
+}
+HUMAN_FORCE = {
+    "ghost": "打了幾秒字又不傳（下次不用文字回時）",
+    "pause": "打到一半停一下",
+    "unsend": "害羞收回（私訊）",
+    "edit": "錯字：直接改",
+    "resend": "錯字：刪掉重傳",
+    "star": "錯字：補一則「*正確字」",
+    "leave": "錯字：不改",
+    "overlook": "下一批連發一定漏看一則",
+}
+
+
+async def human_text(ctx, char, uid: int, part: str) -> str:
+    p = ctx.pipeline
+    if part == "hesitate":
+        return await p.hesitate_report(char, uid)
+    if part == "overlook":
+        items = await p.overlook_status(char, f"dm:{uid}")
+        lines = [f"- 「{i['text']}」{i['age_min']} 分鐘前，之後聊了 {i['turns']} 輪" for i in items]
+        return "私訊裡還沒發現的漏看：\n" + ("\n".join(lines) or "（沒有）")
+    if part == "mimic":
+        return await p.mimic_describe(char, uid)
+    if part == "rhythm":
+        if not hasattr(p, "rhythm_profile"):
+            return "作息功能沒有載入。"
+        return "```\n" + await p.rhythm_describe(uid, char=char) + "\n```"
+    if part == "memory":
+        lines = await ctx.mem.retriever.haze_report(char.id, uid)
+        return "\n".join(lines) or "（還沒有記憶）"
+    if part == "opinion":
+        from companion.behavior import opinion as op
+        rows = await ctx.db.fetchall(
+            "SELECT ts, decision, detail_json FROM decision_log WHERE character_id=? AND user_id=? "
+            "AND decision IN ('opinion','brushoff') ORDER BY id DESC LIMIT 5", (char.id, uid))
+        ops = "\n".join("- " + o["text"] for o in op.opinions_of(char)) or "（沒有設定 opinions）"
+        recent = "\n".join(f"<t:{int(r['ts'])}:R> {r['decision']} {r['detail_json']}" for r in rows) or "（最近沒有）"
+        return f"敢講程度 {op.assertiveness_of(char):.2f}\n{ops}\n最近：\n{recent}"
+    return f"不認得：{part}"
+
+
+def force_human(ctx, char, uid: int, kind: str) -> str:
+    if kind not in HUMAN_FORCE:
+        return f"不認得：{kind}"
+    if kind == "overlook":
+        ctx.pipeline.force_overlook(char.id, uid)
+    else:
+        ctx.pipeline.force_hesitate(char.id, uid, kind)
+    return f"好，下一次有機會時會：{HUMAN_FORCE[kind]}（跳過機率和冷卻；對方難過、私訊限定這些安全條件照舊）。"

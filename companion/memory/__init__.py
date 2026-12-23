@@ -36,8 +36,7 @@ class MemorySystem:
     async def recall(self, char: Obj, user_id: int, query: str, *, in_guild: bool, k: int | None = None) -> list[str]:
         hits = await self.retriever.search(char.id, user_id, query, in_guild=in_guild, k=k)
         self._last_recall[(char.id, user_id)] = [{"id": h["id"], "content": h["content"]} for h in hits]
-        now, tz = self.clock.now(), cfg_tz(self.cfg)
-        return [f"{relative_time(h['created_at'], now, tz)}：{h['content']}" for h in hits]
+        return await self.retriever.render(char.id, hits)   # 久遠、不重要的事會記得比較模糊（memory/fuzzy.py）
 
     async def profile(self, char: Obj, user_id: int) -> str:
         return await self.profiles.get(char.id, user_id)

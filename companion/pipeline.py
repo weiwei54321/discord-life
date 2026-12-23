@@ -10,8 +10,13 @@ import math
 from datetime import datetime
 
 from companion.behavior import decide
+from companion.behavior.hesitate import HesitateMixin, retract_hints, retracted_view
+from companion.memory.fuzzy import sharpen_lines
+from companion.state.user_rhythm import RhythmMixin
 from companion.behavior.human import HumanMixin
 from companion.behavior.life import LifeMixin
+from companion.behavior.mimic import MimicMixin
+from companion.behavior.overlook import OverlookMixin
 from companion.behavior.postprocess import PLAN_LIMITS, postprocess
 from companion.behavior.proactive import KIND_HINTS, hazard_probability, in_quiet_hours
 from companion.behavior.reminding import RemindMixin
@@ -57,7 +62,7 @@ def _is_q(s: str) -> bool:
     return "？" in s or "?" in s
 
 
-class Pipeline(HumanMixin, RemindMixin, LifeMixin):
+class Pipeline(HumanMixin, RemindMixin, LifeMixin, HesitateMixin, MimicMixin, OverlookMixin, RhythmMixin):
     def __init__(self, ctx: AppContext):
         self.ctx = ctx
         self.cfg = ctx.cfg
@@ -158,7 +163,9 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
         budget = int(_sub(_sub(self.cfg, "memory"), "history_token_budget", 1800))
         rows = await store.recent_messages(self.ctx.db, char.id, scope, turns + len(batch) + 2)
         ids = {m.discord_id for m in batch}
+        ids |= await self._overlook_hidden_ids(char, scope)   # 漏看、還沒發現的訊息先不給模型看（資料庫照樣完整）
         rows = [r for r in rows if r.get("discord_msg_id") not in ids][-turns:]
+        rows = await retracted_view(self.ctx.db, rows)     # 角色自己收回的氣泡 →「（你傳了又收回：…）」
         names = {m.author_id: m.author_name for m in batch}
         hist = []
         for r in rows:
@@ -291,11 +298,15 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
 
     # ------------------------------------------------------------------ sending
     async def _send_bubbles(self, char, bubbles: list[str], sender: Sender, state, *, scope: str, channel_id: int,
-                            guild_id, user_id: int, reply_to: int | None) -> list[str]:
+                            guild_id, user_id: int, reply_to: int | None, rel=None, appraisal=None,
+                            batch_text: str = "") -> list[str]:
+        """逐則送出並記錄。有給 rel 才會猶豫、害羞收回、依熟悉度改錯字（hesitate.py）；沒給（提醒）完全照舊。"""
         ctx = self.ctx
         rng = ctx.rng
         store = _mod("companion.memory.store")
         sent: list[str] = []
+        plan = await self._hesitate_plan(char, bubbles, sender, state, rel, appraisal, batch_text,
+                                         guild_id=guild_id, user_id=user_id)
         for i, b in enumerate(bubbles):
             if sender.interrupted():
                 await self._decision(char, user_id, "send_aborted", sent=len(sent), total=len(bubbles))
@@ -307,43 +318,42 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
                     break
             tstate = _typing_state(state)
             d = typing_delay(b, char, tstate, rng)
-            await asyncio.gather(sender.show_typing(d), ctx.clock.sleep(d))
             typo = maybe_typo(b, char, tstate, rng)
             rt = reply_to if (i == 0 and guild_id is not None) else None
-            if typo:
-                wrong, right = typo
-                mid = await sender.send(wrong, reply_to=rt)
-                await ctx.clock.sleep(rng.uniform(1.0, 3.0))
-                try:
-                    await sender.edit(mid, right)
-                except Exception:             # 錯字沒改成無所謂，但不能害後面的話不見
-                    log.warning("typo edit failed", exc_info=True)
-            else:
-                mid = await sender.send(b, reply_to=rt)
-            sent.append(b)
-            await store.log_message(ctx.db, ctx.clock, character_id=char.id, guild_id=guild_id,
-                                    channel_id=channel_id, author_id=0, role="assistant", content=b,
-                                    discord_msg_id=mid, scope_key=scope)
+            out = await self._deliver_bubble(char, b, sender, d=d, typo=typo, reply_to=rt, plan=plan, index=i,
+                                             user_id=user_id)
+            if out.interrupted:          # 打到一半停下來的時候，對方又傳了新訊息
+                await self._decision(char, user_id, "send_aborted", sent=len(sent), total=len(bubbles))
+                break
+            sent += out.said
+            for content, mid, retracted in out.rows:
+                row_id = await store.log_message(ctx.db, ctx.clock, character_id=char.id, guild_id=guild_id,
+                                                 channel_id=channel_id, author_id=0, role="assistant",
+                                                 content=content, discord_msg_id=mid, scope_key=scope)
+                if retracted:            # 害羞收回的那則：留著內容、標 deleted_at
+                    await self._mark_retracted(row_id)
         return sent
 
     async def _send_with_media(self, char, bubbles: list[str], item: dict | None, sender, state, *, scope: str,
-                               channel_id: int, guild_id, user_id: int, reply_to: int | None) -> list[str]:
+                               channel_id: int, guild_id, user_id: int, reply_to: int | None, rel=None,
+                               appraisal=None, batch_text: str = "") -> list[str]:
         kw = dict(scope=scope, channel_id=channel_id, guild_id=guild_id, user_id=user_id, reply_to=reply_to)
+        hes = dict(rel=rel, appraisal=appraisal, batch_text=batch_text)    # 只給 _send_bubbles（_send_media 不收）
         if item is None:
-            return await self._send_bubbles(char, bubbles, sender, state, **kw)
+            return await self._send_bubbles(char, bubbles, sender, state, **kw, **hes)
         if not bubbles:
             ok = await self._send_media(char, item, sender, reply_to=reply_to if guild_id is not None else None, **{
                 k: v for k, v in kw.items() if k != "reply_to"})
             return [self._media_tag(item)] if ok else []
         between = len(bubbles) >= 2 and self.ctx.rng.random() < 0.3
         head, tail = (bubbles[:-1], bubbles[-1:]) if between else (bubbles, [])
-        sent = await self._send_bubbles(char, head, sender, state, **kw)
+        sent = await self._send_bubbles(char, head, sender, state, **kw, **hes)
         if len(sent) == len(head) and not sender.interrupted():
             if await self._send_media(char, item, sender, reply_to=None, **{
                     k: v for k, v in kw.items() if k != "reply_to"}):
                 sent.append(self._media_tag(item))
         if tail and not sender.interrupted():
-            sent += await self._send_bubbles(char, tail, sender, state, **{**kw, "reply_to": None})
+            sent += await self._send_bubbles(char, tail, sender, state, **{**kw, "reply_to": None}, **hes)
         return sent
 
     @staticmethod
@@ -461,6 +471,9 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
             except Exception:
                 log.exception("post-reply bookkeeping failed")
 
+        if appraisal.reply_need in ("none", "react"):     # 已經決定不用文字回：偶爾打了幾秒字又停掉
+            await self._ghost_typing(char, uid, rel, state, activity, appraisal, batch_text, sender,
+                                     in_guild=in_guild, mode=mode)
         if appraisal.reply_need == "none":
             await self._decision(char, uid, "no_reply", reason="appraisal_none")
             await after(0)
@@ -537,6 +550,12 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
             await self._decision(char, uid, "interrupted_before_reply")
             return False
 
+        # --- 漏看：連發好幾則時偶爾只看到一部分（只在 normal / late；漏看的照樣在資料庫裡）
+        seen, overlooked = await self._overlook_pick(char, uid, batch, appraisal, activity, state, mode, in_guild,
+                                                     scope=scope, rel=rel, keep_ids={reply_to_id})
+        if overlooked:
+            batch_text = self._batch_text(seen, in_guild)
+
         # --- context
         query = " ".join(x for x in [
             appraisal.retrieval_query,
@@ -547,6 +566,8 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
             memories = await ctx.mem.recall(char, uid, query, in_guild=in_guild)
         except Exception:
             log.exception("recall failed")
+        if memories and appraisal.distress_level >= 0.5:   # 對方難過時不裝模糊：想起的事照實講、不反問確認
+            memories = sharpen_lines(memories)
         profile = diary = ""
         followups: list[dict] = []
         if not in_guild:   # 群組裡不帶私人檔案
@@ -576,7 +597,14 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
         rep_hints, events, habit = self._repeat_hints(char, own, state, events, batch_text=batch_text,
                                                       names=(user_name, *(m.author_name for m in batch)))
         hints += rep_hints
-        hints += await self._human_hints(char, uid, rel, appraisal, mode, in_guild, scope, up)
+        hints += await self._human_hints(char, uid, rel, appraisal, mode, in_guild, scope, up, batch_text=batch_text)
+        if not in_guild and mode != "chime":   # 對方在平常不會出現的時間來（特別晚還醒著／特別早起）：一天最多提一次，只在私訊
+            rh = await self._rhythm_hint(char, uid, in_guild, now_local, at_ts=last.created_at, rel=rel,
+                                         appraisal=appraisal)
+            if rh:
+                hints.append(rh)
+        hints += retract_hints(history)          # 歷史裡有自己收回的話 → 別模仿括號寫法
+        hints += await self._mimic_hints(char, uid, rel, appraisal, mode, in_guild)   # 學對方的說話方式、越熟越隨便
         if getattr(appraisal, "memory_correction", False) and hasattr(ctx.mem, "correct_async"):
             try:   # 對話中的記憶更正：背景修正記憶，本輪只加一行提示讓回覆自然承認
                 ctx.mem.correct_async(char, uid, batch_text, getattr(appraisal, "correction_hint", ""),
@@ -606,6 +634,8 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
             char, uid, rel, state, activity, appraisal, batch_text, mode=mode, in_guild=in_guild, scope=scope,
             now_local=now_local, busy=reminding or tools_on, turns=len(history))
         hints += life_hints
+        hints += await self._overlook_hints(char, uid, scope, batch_text, mode, appraisal=appraisal,
+                                            activity=activity, busy=reminding or tools_on or bool(life_hints))
         if life_meta.get("kind") == "wind_down":
             plan, followups = "short", []         # 要收尾了，就別再問東問西
         elif life_meta.get("plan") and plan == "short":
@@ -640,7 +670,7 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
         if media is not None:   # 標記一律剝掉，即使這輪沒有提供候選
             reply_text, picked = media.extract(res.text, offer)
         bubbles = postprocess(reply_text, plan=plan, char=char, state=state, rel=rel, rng=rng, cfg=cfg,
-                              truncated=(res.finish_reason == "length"))
+                              truncated=(res.finish_reason == "length"), **self._mimic_post(char, uid, rel, appraisal))
         if rem_meta.get("times") and bubbles:
             bubbles = self._reminder_confirm(bubbles, rem_meta)
         media_item = None
@@ -656,8 +686,10 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
             return False
         sent = await self._send_with_media(char, bubbles, media_item, sender, state, scope=scope,
                                            channel_id=last.channel_id, guild_id=last.guild_id, user_id=uid,
-                                           reply_to=reply_to_id)
+                                           reply_to=reply_to_id, rel=rel, appraisal=appraisal,
+                                           batch_text=batch_text)
         await after(len(sent))
+        await self._overlook_sent(char, uid, scope, overlooked, sent)
         if sent and rem_meta:
             await self._reminder_clear(char, uid, last.channel_id, rem_meta)
         if sent and life_meta:
@@ -880,6 +912,8 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
         own = await self._own_rows(char, scope)
         rep_hints, events, habit = self._repeat_hints(char, own, state, events, names=(user_name,))
         hints += rep_hints
+        hints += retract_hints(history)
+        hints += await self._mimic_hints(char, user_id, rel, Appraisal(), "proactive", False)
         if kind in ("share_life", "miss_you"):
             again = await self._recent_proactive_hint(char, user_id, scope)
             if again:
@@ -900,12 +934,12 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
         res = await self._retry_if_repeat(char, user_id, res, messages, own, purpose="proactive", params=params,
                                           reasoning=reasoning, session_id=f"{char.id}:{scope}")
         bubbles = postprocess(res.text, plan=plan, char=char, state=state, rel=rel, rng=rng, cfg=cfg,
-                              truncated=(res.finish_reason == "length"))
+                              truncated=(res.finish_reason == "length"), **self._mimic_post(char, user_id, rel))
         if not bubbles:
             return
         sent = await self._send_bubbles(char, bubbles, sender, state, scope=scope,
                                         channel_id=getattr(rel, "dm_channel_id", None) or 0,
-                                        guild_id=None, user_id=user_id, reply_to=None)
+                                        guild_id=None, user_id=user_id, reply_to=None, rel=rel)
         if sent:
             await self._decision(char, user_id, f"proactive_sent:{kind}", kind=kind, n=len(sent))
             if kind == "special_day":
@@ -966,7 +1000,8 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
                     pass
                 if followups:
                     score = min(1.0, score * 3)
-                p = hazard_probability(score, lam * self._tension_mult(rel), dt_min)
+                rmult = await self._rhythm_mult(uid, clock.now(), tz=tz, char=char)   # 對方平常醒著的時段多一點、睡覺的時段少很多
+                p = hazard_probability(score, lam * self._tension_mult(rel) * rmult, dt_min)
                 if rng.random() >= p:
                     continue
                 day_start = local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
@@ -988,12 +1023,15 @@ class Pipeline(HumanMixin, RemindMixin, LifeMixin):
                     events = []
                 kind = decide.pick_proactive_kind(char, rel, activity, rng, bool(followups), bool(events), lh,
                                                   tension=float(getattr(rel, "tension", 0.0) or 0.0), state=state)
+                kind = await self._rhythm_kind(uid, kind, local, tz=tz, char=char,       # 早安/晚安挑對方平常起床、收工的時間
+                                               tension=float(getattr(rel, "tension", 0.0) or 0.0))
                 if kind in ("good_morning", "good_night") and any(
                         x["decision"] == f"proactive_sent:{kind}" for x in rows):
                     kind = "miss_you"
                 if kind == "miss_you" and await self._is_lean(char, uid):
                     kind = "share_life"        # 已經很黏了：聊聊生活就好，不再說想你
-                await self._decision(char, uid, "proactive_trigger", kind=kind, score=round(score, 3), p=round(p, 3))
+                await self._decision(char, uid, "proactive_trigger", kind=kind, score=round(score, 3), p=round(p, 3),
+                                     rhythm=round(rmult, 2))
                 await self.proactive(char, uid, kind, make_sender(uid))
             except Exception:
                 log.exception("tick_proactive failed for user %s", uid)

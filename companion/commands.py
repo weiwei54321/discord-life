@@ -798,6 +798,12 @@ def register(bot, ctx, char) -> None:
     async def debug_log(interaction: discord.Interaction, count: Optional[int] = 15, user: Optional[discord.User] = None):
         await _run(interaction, lambda: dt.log_text(ctx, _char(), count or 15, user.id if user else None))
 
+    @debug.command(name="human", description="更像真人的那些行為：猶豫、漏看、學你說話、作息、記憶模糊、主見")
+    @app_commands.describe(part="看哪一項", user="看角色對誰（預設是你）")
+    @app_commands.choices(part=[app_commands.Choice(name=v, value=k) for k, v in dt.HUMAN_PARTS.items()])
+    async def debug_human(interaction: discord.Interaction, part: str, user: Optional[discord.User] = None):
+        await _run(interaction, lambda: dt.human_text(ctx, _char(), (user or interaction.user).id, part))
+
     @debug.command(name="prompt", description="上一次回你時，實際送給模型的完整內容")
     async def debug_prompt(interaction: discord.Interaction):
         if not await owner_gate(interaction):
@@ -820,6 +826,12 @@ def register(bot, ctx, char) -> None:
     @app_commands.choices(key=[app_commands.Choice(name=v[0], value=k) for k, v in dt.REL_KEYS.items()])
     async def dev_rel(interaction: discord.Interaction, key: str, value: float, user: Optional[discord.User] = None):
         await _run(interaction, lambda: dt.set_rel(ctx, _char(), (user or interaction.user).id, key, value))
+
+    @dev.command(name="human", description="下一次一定觸發：猶豫、收回、錯字改法或漏看")
+    @app_commands.describe(kind="觸發哪一種", user="對誰（預設是你）")
+    @app_commands.choices(kind=[app_commands.Choice(name=v, value=k) for k, v in dt.HUMAN_FORCE.items()])
+    async def dev_human(interaction: discord.Interaction, kind: str, user: Optional[discord.User] = None):
+        await _run(interaction, lambda: dt.force_human(ctx, _char(), (user or interaction.user).id, kind))
 
     @dev.command(name="state", description="改角色狀態（心情 -1~1，其他 0~1）")
     @app_commands.describe(key="哪個狀態", value="新的值")

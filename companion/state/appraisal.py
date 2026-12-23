@@ -34,10 +34,13 @@ SCHEMA = {
             "correction_hint": {"type": "string"},
             "directed_hostility": {"type": "number"},
             "apology": {"type": "boolean"},
+            "seeks_agreement": {"type": "boolean"},
+            "opinion_topic": {"type": "string"},
         },
         "required": ["reply_need", "react_emoji", "valence_impact", "intensity", "user_emotion",
                      "distress_level", "affection_delta", "retrieval_query", "needs_tool", "tool_kinds", "topics",
-                     "memory_correction", "correction_hint", "directed_hostility", "apology"],
+                     "memory_correction", "correction_hint", "directed_hostility", "apology",
+                     "seeks_agreement", "opinion_topic"],
         "additionalProperties": False,
     },
 }
@@ -60,6 +63,8 @@ SYSTEM_PROMPT = """你是聊天對話的「情緒與回覆評估器」，只輸�
 - correction_hint：memory_correction 為 true 時，用一句話寫被更正的是什麼；否則空字串。
 - directed_hostility：0~1。對方是否正對著「{name}」本人表現敵意、輕蔑、羞辱或惡意冷嘲（針對你這個人或你的回應，例如「你很煩」「閉嘴」「白痴」）。只是發洩自己的心情、罵別人或罵事情不算；一般抱怨/開玩笑互損請給 0。
 - apology：對方是否在向「{name}」道歉、示好或想和解（「對不起」「剛剛是我不對」「別生氣了」）。一般禮貌用語不算。
+- seeks_agreement：對方是否在講自己的喜好、看法、計畫或提議，或在等「{name}」附和（「我覺得香菜超好吃」「你覺得呢」「對吧」「我們去吃麻辣鍋好不好」「我打算週末去爬山」）。在講心情、抒發情緒、問事實或求助都不算。
+- opinion_topic：seeks_agreement 為 true 時，用 2~6 個字寫在聊的東西或計畫（例如「香菜」「麻辣鍋」「早起」「週末爬山」）；否則空字串。
 """
 
 
@@ -103,7 +108,7 @@ def validate(d: dict) -> Appraisal:
     emoji = str(d.get("react_emoji") or "")[:8]
     if need == "react" and not emoji:
         need = "short"
-    return Appraisal(
+    a = Appraisal(
         reply_need=need, react_emoji=emoji if need == "react" else "",
         valence_impact=_num(d.get("valence_impact"), -1, 1),
         intensity=_num(d.get("intensity"), 0, 1),
@@ -114,6 +119,16 @@ def validate(d: dict) -> Appraisal:
         needs_tool=bool(kinds), tool_kinds=kinds, topics=topics,
         directed_hostility=_num(d.get("directed_hostility"), 0, 1),
         apology=d.get("apology") is True)
+    return _apply_opinion(a, d)
+
+
+def _apply_opinion(a: Appraisal, d: dict) -> Appraisal:
+    """對方在講看法/計畫、等你附和（角色「自己的看法」用）。用屬性掛上去：Appraisal 沒有這兩個欄位也能用，
+    讀的人一律 getattr(a, "seeks_agreement", False)。"""
+    seeks = d.get("seeks_agreement") is True
+    a.seeks_agreement = seeks
+    a.opinion_topic = str(d.get("opinion_topic") or "").strip()[:20] if seeks else ""
+    return a
 
 
 async def appraise(llm, char, *, state, rel, activity, recent: list[dict], batch_text: str,

@@ -5,6 +5,7 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
+from companion.behavior.opinion import opinion_block
 from companion.behavior.postprocess import PLAN_LIMITS
 from companion.types import Activity, Obj
 
@@ -122,6 +123,9 @@ def _static_part(cfg, char: Obj, tool_enabled: bool) -> str:
     interests = _raw(char.get("interests"))
     if interests:
         parts.append("## 你感興趣的事\n" + _s(interests))
+    opinions = opinion_block(char)          # 只依角色檔：靜態段落不變，prompt cache 照樣有效
+    if opinions:
+        parts.append(opinions)
     knows = _lines(char.get("knows"))
     if knows:
         parts.append("## 你認識的其他人\n" + "\n".join("- " + k for k in knows))

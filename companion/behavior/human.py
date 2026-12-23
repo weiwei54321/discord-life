@@ -1,4 +1,4 @@
-"""「更像真人」的行為掛鉤（劇情弧提示、特殊日子問候、吵架張力、注意到刪/改訊息）。
+"""「更像真人」的行為掛鉤（劇情弧提示、特殊日子問候、吵架張力、被敷衍的小失落、自己的看法、注意到刪/改訊息）。
 
 以 mixin 形式提供給 `companion.pipeline.Pipeline`，讓 pipeline.py 只需要極小的呼叫點。
 所有方法都是「盡力而為」：缺少選用元件（ctx.arcs / ctx.special_days / ctx.tension）或資料表時一律靜默略過，
@@ -13,6 +13,7 @@ import logging
 import re
 from types import SimpleNamespace
 
+from companion.behavior.opinion import OpinionMixin
 from companion.behavior.proactive import in_quiet_hours
 from companion.types import Appraisal, Obj
 
@@ -51,7 +52,10 @@ def edit_is_meaningful(old: str, new: str) -> bool:
     return delta >= 4 and ratio < 0.9
 
 
-class HumanMixin:
+BRUSHOFF_QUIET = (23, 6)       # 深夜（當地 23 點～6 點）大家都在收尾，回「嗯」很正常，不算敷衍
+
+
+class HumanMixin(OpinionMixin):
     # ------------------------------------------------------------------ helpers
     def _flag(self, key: str, default: bool = True) -> bool:
         return bool(self._b(key, default))
@@ -69,8 +73,10 @@ class HumanMixin:
     # ------------------------------------------------------------------ 吵架張力
     async def _tension_update(self, char, uid: int, rel, appraisal: Appraisal, batch_text: str, *,
                               in_guild: bool, mode: str):
-        """依這輪 appraisal 更新 tension，並把「有效值」寫進 rel.tension（距離 distress 安全規則已套用）。"""
+        """依這輪 appraisal 更新 tension，並把「有效值」寫進 rel.tension（距離 distress 安全規則已套用）。
+        也順便檢查「被敷衍」（角色認真講了一件事，對方只回嗯/喔）。"""
         ctx = self.ctx
+        self.__dict__.setdefault("_turn_text", {})[(char.id, uid)] = batch_text or ""   # 給 _human_hints 的看法提示用
         try:
             if appraisal.distress_level >= 0.5 and getattr(ctx, "arcs", None) is not None:
                 await ctx.arcs.note_crisis(char.id)       # 使用者危機 → 劇情弧 24 小時內不開新弧
@@ -85,8 +91,9 @@ class HumanMixin:
                 rel.tension = 0.0
                 return None
             up = await eng.on_appraisal(char, uid, appraisal, batch_text)
+            await self._brushoff_update(char, uid, rel, appraisal, batch_text, up, in_guild=in_guild, mode=mode)
             rel.tension = up.effective
-            if up.event in ("rise", "cleared", "softened", "ignored_distress"):
+            if up.event in ("rise", "cleared", "softened", "ignored_distress", "brushoff"):
                 await self._decision(char, uid, "tension", event=up.event, before=round(up.before, 3),
                                      after=round(up.after, 3), effective=round(up.effective, 3))
             return up
@@ -94,6 +101,44 @@ class HumanMixin:
             log.exception("tension update failed")
             rel.tension = 0.0
             return None
+
+    async def _brushoff_update(self, char, uid: int, rel, appraisal: Appraisal, batch_text: str, up, *,
+                               in_guild: bool, mode: str) -> int:
+        """角色剛認真分享/問了一件事，對方只回「嗯」「喔」「👍」→ 一點點失落（tension 小幅上升，上限很低）。
+        結果寫進 up（event="brushoff"、up.brushoff=程度）。只在私訊、馬上回的時候；對方難過、道歉、吵架剛有變化、
+        還不熟、深夜、對方說過在忙/要睡都不算。回傳程度（0 = 不算）。"""
+        eng = getattr(self.ctx, "tension", None)
+        if (in_guild or mode != "normal" or eng is None or not self._flag("brushoff_enabled")
+                or up is None or up.event or appraisal.distress_level >= 0.5 or appraisal.apology
+                or getattr(rel, "stage", "") == "stranger"):
+            return 0
+        try:
+            from companion.state import quarrel as q
+            if not q.is_minimal_reply(batch_text):
+                return 0
+            try:
+                h = self.ctx.clock.local(self._tz(char)).hour
+                if h >= BRUSHOFF_QUIET[0] or h < BRUSHOFF_QUIET[1]:
+                    return 0
+            except Exception:
+                pass
+            bo = await eng.check_brushoff(char, uid, batch_text)
+            if not bo.level:
+                return 0
+            up.after, up.event, up.brushoff = bo.after, "brushoff", bo.level
+            up.effective = q.effective(bo.after, appraisal.distress_level)
+            # 本來不打算回（只回「嗯」嘛）：有時候還是會忍不住輕輕問一句
+            if appraisal.reply_need in ("none", "react"):
+                att = _sub(_sub(char, "temperament"), "attachment", "") or ""
+                p = (0.55 if bo.level >= 2 else 0.3) * {"anxious": 1.4, "avoidant": 0.5}.get(att, 1.0)
+                if self.ctx.rng.random() < p:
+                    appraisal.reply_need, appraisal.react_emoji = "short", ""
+            await self._decision(char, uid, "brushoff", level=bo.level, streak=bo.streak, heartfelt=bo.heartfelt,
+                                 reply=appraisal.reply_need)
+            return bo.level
+        except Exception:
+            log.debug("brushoff check failed", exc_info=True)
+            return 0
 
     @staticmethod
     def _plan_tension(plan: str, rel, appraisal: Appraisal, rng) -> str:
@@ -123,17 +168,24 @@ class HumanMixin:
 
     # ------------------------------------------------------------------ 每輪提示
     async def _human_hints(self, char, uid: int, rel, appraisal: Appraisal, mode: str, in_guild: bool,
-                           scope: str, up=None) -> list[str]:
+                           scope: str, up=None, batch_text: str | None = None) -> list[str]:
         ctx = self.ctx
         hints: list[str] = []
         now = ctx.clock.now()
-        # 1) 吵架/和好
+        if batch_text is None:       # pipeline 沒傳就用 _tension_update 記下的這輪訊息
+            batch_text = self.__dict__.get("_turn_text", {}).get((char.id, uid), "")
+        brushed = False
+        # 1) 吵架/和好/被敷衍
         try:
             from companion.state import quarrel as q
             if up is not None and up.event == "cleared":
                 hints.append(q.MAKEUP_HINT)
             elif up is not None and up.event == "softened":
                 hints.append(q.SOFTEN_HINT)
+            elif (up is not None and up.event == "brushoff" and not in_guild
+                  and appraisal.distress_level < 0.5 and float(getattr(rel, "tension", 0.0) or 0.0) < 0.35):
+                hints.append(q.brushoff_hint(getattr(up, "brushoff", 1)))
+                brushed = True
             else:
                 h = q.style_hint(float(getattr(rel, "tension", 0.0) or 0.0))
                 if h and appraisal.distress_level < 0.5:
@@ -176,6 +228,9 @@ class HumanMixin:
                     hints.append("對方剛收回了一則訊息：你不知道也不要猜或引述內容，最多輕輕帶過（例如問一句剛剛怎麼了）。")
             except Exception:
                 pass
+        # 5) 自己的看法：不用什麼都附和（被敷衍的那輪不做）
+        if not brushed:
+            hints += await self._opinion_hints(char, uid, rel, appraisal, batch_text or "", mode, in_guild)
         return hints
 
     async def _apply_edits(self, batch) -> None:

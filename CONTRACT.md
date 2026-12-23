@@ -317,3 +317,18 @@ commands.py：`/settings birthday:MM-DD`、`/debug tension`、`/debug arc`、`/a
 - Pipeline `_pyeval_users_ok(history, batch)`：owner 或 `pyeval.allow_users`；不符合時只拿掉 pyeval，其他工具照常。
 - 角色 yaml 選填 `name_false_hits`；`bot.alias_hit(content, names, ignore=())`、`bot.name_hit(content, char)`；`_talking_to` 只算 `ctx.bot_ids` 裡有上線的角色。
 - `reminders`：英文完整星期（on friday、next monday、this tuesday）；「三點水」「兩點一線」不是時間。
+
+## v12 增補（猶豫 / 漏看 / 學說話 / 作息 / 記憶模糊 / 主見 / 被敷衍；DB 版本不變）
+- `Pipeline` 多繼承 `HesitateMixin`（behavior/hesitate.py）、`MimicMixin`（behavior/mimic.py）、`OverlookMixin`（behavior/overlook.py）、`RhythmMixin`（state/user_rhythm.py）；`HumanMixin` 繼承 `OpinionMixin`（behavior/opinion.py）。都不呼叫模型。
+- Sender 選用 `async def delete(msg_id)`（DiscordSender 有實作）；沒有時刪除重傳退回 edit、害羞收回不做。
+- `_send_bubbles(..., rel=None, appraisal=None, batch_text="")`：有 rel 才會猶豫、收回、依熟悉度選錯字改法；沒給（提醒）完全照舊。收回的氣泡在 messages 留內容並標 `deleted_at`，`_load_history` 經 `retracted_view` 顯示成「（你傳了又收回：…）」。
+- none/react 路徑呼叫 `_ghost_typing`；`retract_hints(history)`。
+- 漏看：`_overlook_pick` 回傳 (看得到的 batch, 漏看的)；只重建 batch_text，batch 本身、appraisal、timing 用完整的。`_load_history` 排除 `_overlook_hidden_ids`；送出後 `_overlook_sent` 記到 kv `overlook:<char>:<scope>`；`_overlook_hints` 之後提醒補一句。
+- 學說話：`_mimic_hints(char, uid, rel, appraisal, mode, in_guild)`、`_mimic_post(char, uid, rel, appraisal=None)` 傳給 `postprocess(..., casual=, habits=)`；kv `mimic:<char>:<uid>`。postprocess 的 `casualness()` 依熟悉度平滑變化，casual=0 時輸出與亂數抽取完全不變。
+- 作息：`_rhythm_hint(char, uid, in_guild, now_local, at_ts=, rel=, appraisal=)`（只在私訊）、`_rhythm_mult(uid, now_ts, tz=, char=)` 乘在主動訊息的 λ、`_rhythm_kind(...)` 調整早安/晚安；kv `rhythm:<char>:<uid>`；`rhythm_describe(uid, char=)`。
+- 記憶模糊：`MemorySystem.recall` 改用 `Retriever.render(char_id, hits)`（clear / vague / fuzzy；依角色、記憶 id、當地日期決定，同一天只會變清楚）；`fuzzy.sharpen_lines(lines)` 在 distress ≥ 0.5 時拿掉模糊標記；`Retriever.haze_report(char_id, uid)`。
+- 主見：角色 yaml `opinions:`（字串或 `{text, keys}`）、`temperament.assertiveness`；靜態提示詞加「你的喜好和看法」；appraisal 多 `seeks_agreement`、`opinion_topic`（以屬性掛在 Appraisal 上，讀取用 getattr）。kv `opinion:<char>:<uid>`。
+- 被敷衍：`TensionEngine.check_brushoff`，經 `_tension_update` 呼叫；上限 `BRUSHOFF_CEILING = 0.25`；kv `tension_brushoff:<char>:<uid>`。
+- 角色 yaml 新增選填：`temperament.mimicry`、`texting_habits.casual`、`texting_habits.mimic_avoid`、`texting_habits.hesitate`、`texting_habits.unsend_phrases`。
+- decision_log 新增：`ghost_typing`、`hesitate_pause`、`typo_fix`、`unsend`、`unsend_failed`、`overlook`、`overlook_noticed`、`overlook_cleared`、`overlook_expired`、`mimic_adopt`、`mimic_fade`、`rhythm_hint`、`opinion`、`brushoff`；`proactive_trigger` 多 `rhythm`。
+- 指令：`/debug human part:<hesitate|overlook|mimic|rhythm|memory|opinion>`、`/dev human kind:<ghost|pause|unsend|edit|resend|star|leave|overlook>`（dev_tools `human_text`、`force_human`）。

@@ -115,6 +115,7 @@ async def test_correction_flows_through_pipeline(tmp_path, monkeypatch):
         async def show_typing(self, s): pass
         async def send(self, text, *, reply_to=None): self.sent.append(text); return len(self.sent)
         async def edit(self, i, t): pass
+        async def delete(self, i): self.__dict__.setdefault("deleted", []).append(i)
         async def react(self, i, e): pass
         def interrupted(self): return False
 
