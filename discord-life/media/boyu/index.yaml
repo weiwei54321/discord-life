@@ -1,0 +1,16 @@
+# 柏宇的專屬圖庫。把圖檔（png/jpg/gif/webp）放在這個資料夾，然後在下面登記。
+# 欄位：file（檔名，必填）、tags（關鍵字清單）、description（一句話描述；留空會用視覺模型自動描述一次並快取）、mood（選填，情緒）
+# 適合他的圖：遊戲截圖、抽卡結果、組好的鋼彈模型、雙螢幕桌面、泡麵宵夜、迷因和無言貼圖。
+# yaml 裡 media.favorite_tags 是 [遊戲, 動漫, 迷因, 無言, 搞笑]，tags 有對到的圖比較容易被挑中。
+# 請只放你有權使用的圖片（自己拍的、自己截的、或授權允許的）。
+# 範例（把前面的 # 拿掉，並放入對應的圖檔）：
+# - file: gunpla_done.jpg
+#   tags: [模型, 開心]
+#   description: 書桌上剛組好的白色機器人模型
+#   mood: 得意
+# - file: instant_noodles.jpg
+#   tags: [宵夜, 搞笑]
+# - file: speechless_meme.png
+#   tags: [迷因, 無言]
+#   mood: 無言
+[]

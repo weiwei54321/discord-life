@@ -1,0 +1,15 @@
+# 以恆的專屬圖庫。把圖檔（png/jpg/gif/webp）放在這個資料夾，然後在下面登記。
+# 欄位：file（檔名，必填）、tags（關鍵字清單）、description（一句話描述；留空會用視覺模型自動描述一次並快取）、mood（選填，情緒）
+# 適合他的圖：自己煮的菜、便當、手沖咖啡、河濱跑步、推理小說封面、無言/冷淡的貼圖。
+# yaml 裡 media.favorite_tags 是 [料理, 咖啡, 冷笑話, 無言]，tags 有對到的圖比較容易被挑中。
+# 範例（把前面的 # 拿掉，並放入對應的圖檔）：
+# - file: curry.jpg
+#   tags: [料理, 晚餐]
+#   description: 一盤自己煮的咖哩飯，旁邊放著湯匙
+#   mood: 滿足
+# - file: pour_over.jpg
+#   tags: [咖啡, 早上]
+# - file: speechless.gif
+#   tags: [無言, 冷笑話]
+#   mood: 無言
+[]

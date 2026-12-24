@@ -1,0 +1,15 @@
+# 芸姐的專屬圖庫。把圖檔（png/jpg/gif/webp）放在這個資料夾，然後在下面登記。
+# 欄位：file（檔名，必填）、tags（關鍵字清單）、description（一句話描述；留空會用視覺模型自動描述一次並快取）、mood（選填，情緒）
+# 適合她的圖：拉花、咖啡豆、磅蛋糕和司康、白色米克斯豆花、店裡的植物、溫暖的貼圖。
+# yaml 裡 media.favorite_tags 是 [咖啡, 狗, 甜點, 可愛, 溫暖]，tags 有對到的圖比較容易被挑中。
+# 範例（把前面的 # 拿掉，並放入對應的圖檔）：
+# - file: swan_latte.jpg
+#   tags: [咖啡, 拉花]
+#   description: 一杯拿鐵，上面拉了一隻天鵝
+#   mood: 開心
+# - file: douhua_sleep.jpg
+#   tags: [狗, 可愛]
+#   description: 一隻白色的米克斯狗縮成一團睡覺
+# - file: pound_cake.jpg
+#   tags: [甜點, 溫暖]
+[]

@@ -1,0 +1,1604 @@
+# 共用生活事件庫（所有角色共用；檔名以 _ 開頭，不會被當成角色載入）
+#
+# 每天幫每個角色擲骰：角色自己的 schedule.random_events ＋ 這裡「標籤對得上」的事件。
+# 角色 yaml 可用的鍵（最上層）：
+#   event_tags: [freelancer, cat, night_owl]   # 角色符合哪些標籤；沒寫 = 只拿 any 事件
+#   event_rate: 1.0                            # 共用事件機率倍數（0.5 = 少一半，2 = 多一倍）
+#   shared_events: true                        # false = 完全不用這個共用事件庫
+#   （schedule.max_events_per_day 可覆寫每天事件上限，預設 4）
+#
+# 每個事件的欄位：
+#   id        唯一的英文 snake_case
+#   text      今天發生的事（會放進 prompt 的「今天發生的事」）
+#   prob      每天發生機率（再乘上角色的 event_rate）
+#   window    生效時段：["HH:MM","HH:MM"]（可跨午夜）或 morning/afternoon/evening/night；省略 = 隨機時段
+#   effects   對狀態基準的影響：mood energy social hunger sleepiness sickness stress anxiety
+#             irritability excitement loneliness boredom focus soreness(痠痛) chilly(冷) sweaty(熱)
+#             relaxed(放鬆) playful(調皮) shy(害羞) touched(感動) proud(得意) curious(好奇) insecure(不安)
+#             （通常 ±0.05～0.5）
+#   status    （選填）事件時段內的 Discord 自訂狀態，表情符號開頭、20 字以內
+#   show_when_sleeping （選填）睡覺時段也顯示 status（例如失眠），預設 false
+#   tags      角色至少要符合其中一個（any = 所有人）
+#   days      （選填）any / weekday / weekend
+#   months    （選填）只在這些月份發生，例如颱風 [7, 8, 9, 10]
+#   weather   （選填）外面真的是這種天氣才會發生（config.yaml 的 weather 有開時）。整個時段都對不上就當作沒這件事：
+#             rain 下雨｜heavy_rain 大雨｜thunder 打雷｜after_rain 雨剛停｜dry 沒下雨｜clear 晴朗｜typhoon 颱風等級的風雨
+#             cold_wave 12 度以下｜cool 體感 18 度以下｜hot 體感 33 度以上｜offline 開了真實天氣就不會發生（放颱風假、地震，查不到真假）
+#   excludes  （選填）同一天不能一起發生的事件 id
+#   kinds     （選填）事件性質，跟 tags 不同：tags 決定「誰會遇到」，kinds 讓事件跟劇情弧/狀態有因果：
+#             sick sick_onset outdoor active social party busy work leisure homebody bad_weather
+#             例：感冒弧期間 outdoor/social 大降、active 不會發生；趕稿弧期間 busy 變多（規則見 schedule.ARC_KIND_RULES）；
+#             當天 sickness 偏高（感冒延續中）也不會去運動
+#   off_arc   （選填）角色有帶同樣 kinds 的劇情弧、但現在沒在進行時，機率乘上這個數（例如截稿壓力弧外少很多）
+#   avoid_state（選填）{狀態: 門檻}：當天預估狀態超過門檻就不會發生，例如 {sickness: 0.3}
+#   scope     （選填）building = 同一棟樓的角色同一天一起遇到（停電、停水、裝潢）；area = 整區一起（地震、颱風、寒流）。
+#             用「範圍 + 事件 id + 日期」當種子，不乘角色的 event_rate；同棟的定義見最下面的 buildings
+#   lasts_days（選填）多日事件：發生後隔天起自動延續，效果逐日減弱；followups 是第 2、3… 天的說法
+#   variants  （選填）說法變體（和 text 輪流用：每一輪每種說法各用一次，順序每輪洗牌），避免一年講幾十次同一句；
+#             text 裡可用 {n}，搭配 n: [最小, 最大]。一年會發生超過 8 次的事件請寫 3～4 種說法
+#   memorable （選填）重要的事：兩週內還會記得，以「上禮拜三…」的形式提供給角色（最多 3 條）
+#   cooldown_days（選填）上次發生後 N 天內不會再發生（看已存的每日計畫，重跑結果一樣）
+#   max_per_year （選填）最近 365 天內最多幾次。「終於…」「破紀錄」這種里程碑一定要設，不然一年會「終於」二十次
+#   once      （選填）true = 一輩子只發生一次
+#   after     （選填）前置條件：{ids: [事件 id 或劇情弧 id], within_days: N}。前 N 天（含今天）內發生過其中一件、
+#             或在那個劇情弧裡（`弧id#2` = 弧進行到第 3 個階段以後），而且那段之後自己還沒發生過，才可能發生。
+#             結果類的事件（過稿、上線、考完）要綁前置，不然會憑空「鬆一口氣」
+#   （以上四個不適用 scope 事件：同棟的人要一致，只看共用種子）
+#
+# 標籤字彙（固定）：any student worker office freelancer creative pet cat dog night_owl early_bird
+#   cooking gaming music sports outdoors introvert extrovert lives_alone family female scooter coffee reader anime
+
+# 誰住同一棟（scope: building 的事件用）。沒列到的角色自己一棟。角色 yaml 最上層也可以寫 building: 覆蓋。
+buildings:
+  old_apartment: [ahqing, boyu, xiaoyu, yiheng]     # 同一棟老公寓：柏宇二樓、阿晴、小雨、以恆五樓
+  cafe_upstairs: [yunjie]                           # 芸姐住巷口咖啡店樓上
+
+events:
+  # ───────── 身體與健康 ─────────
+  - id: insomnia
+    text: "失眠，天亮了才睡著，所以今天很累"
+    prob: 0.018
+    variants: ["又失眠了，翻來覆去到快天亮才睡著，整天昏昏的", "躺了好幾個小時都睡不著，今天精神超差"]
+    window: ["00:00", "18:00"]
+    effects: {energy: -0.2, sleepiness: 0.35, irritability: 0.15, focus: -0.15}
+    status: "😵 失眠沒睡好"
+    show_when_sleeping: true
+    tags: [any]
+    excludes: [slept_great, weekend_sleep_in, good_dream]
+
+  - id: cold
+    text: "感冒了，喉嚨痛又一直流鼻水"
+    prob: 0.01
+    kinds: [sick, sick_onset]
+    lasts_days: 3
+    followups: ["感冒第二天，鼻塞更嚴重了，講話都有鼻音", "感冒快好了，只剩一點咳嗽跟沒力氣"]
+    memorable: true
+    window: ["07:00", "23:59"]
+    effects: {sickness: 0.45, energy: -0.25, mood: -0.1, social: -0.15}
+    status: "🤧 感冒中"
+    tags: [any]
+    excludes: [sore_throat, gym_session, hiking]
+
+  - id: headache
+    text: "下午開始頭痛，吃了止痛藥還是悶悶的"
+    variants: ["下午頭一直抽痛，吃了止痛藥才好一點", "頭痛了一整個下午，什麼都沒辦法專心"]
+    prob: 0.013
+    kinds: [sick]
+    window: afternoon
+    effects: {sickness: 0.3, irritability: 0.2, focus: -0.2, mood: -0.1}
+    status: "🤕 頭好痛"
+    tags: [any]
+
+  - id: period_pain
+    text: "生理期來，肚子很痛只想躺著"
+    variants: ["生理期第一天，肚子痛到抱著熱水袋縮成一團", "月經來了，腰痠肚子痛，什麼都不想做"]
+    prob: 0.018
+    memorable: false            # 每個月都有，不特別記
+    kinds: [sick]
+    lasts_days: 2
+    followups: ["生理期第二天，比較不痛了，但還是懶懶的"]
+    window: ["08:00", "23:00"]
+    effects: {sickness: 0.35, energy: -0.2, irritability: 0.2, mood: -0.15}
+    status: "🥲 肚子痛躺平中"
+    tags: [female]
+
+  - id: stomach_ache
+    text: "吃壞肚子，跑了好幾次廁所"
+    prob: 0.007
+    kinds: [sick]
+    lasts_days: 2
+    followups: ["昨天吃壞肚子，今天只敢吃清淡的"]
+    memorable: true
+    window: ["10:00", "22:00"]
+    effects: {sickness: 0.35, energy: -0.15, hunger: -0.3, mood: -0.1}
+    status: "😣 肚子不舒服"
+    tags: [any]
+
+  - id: stiff_neck
+    text: "落枕了，脖子轉不太過去"
+    prob: 0.007
+    window: ["07:00", "20:00"]
+    effects: {sickness: 0.15, irritability: 0.15, mood: -0.05, soreness: 0.4}
+    status: "😖 落枕中"
+    tags: [any]
+
+  - id: allergy
+    text: "鼻子過敏一直打噴嚏，衛生紙用掉一整包"
+    prob: 0.013
+    kinds: [sick]
+    window: ["07:00", "14:00"]
+    effects: {sickness: 0.15, irritability: 0.15, focus: -0.1}
+    status: "🤧 過敏打噴嚏"
+    tags: [any]
+    months: [1, 2, 3, 4, 10, 11, 12]
+    excludes: [cold]
+
+  - id: sore_throat
+    text: "喉嚨有點痛，一直在喝溫水"
+    prob: 0.007
+    kinds: [sick, sick_onset]
+    window: ["08:00", "23:00"]
+    effects: {sickness: 0.15, social: -0.1}
+    tags: [any]
+
+  - id: eye_strain
+    text: "眼睛又乾又酸，盯螢幕太久了"
+    variants: ["盯螢幕太久，眼睛又乾又澀，一直點眼藥水", "眼睛酸到一直流眼淚，只好閉眼休息一下"]
+    prob: 0.013
+    window: evening
+    effects: {sickness: 0.1, focus: -0.15, energy: -0.05}
+    tags: [any]
+
+  - id: back_pain
+    text: "坐太久腰痠背痛，站起來的時候骨頭還喀喀響"
+    variants: ["坐太久腰好痠，站起來伸懶腰骨頭一直響", "腰痠背痛了一整天，覺得自己老了"]
+    prob: 0.01
+    window: afternoon
+    effects: {sickness: 0.15, irritability: 0.1, soreness: 0.45}
+    tags: [any]
+
+  - id: caffeine_jitters
+    text: "咖啡喝太多，心臟一直怦怦跳"
+    variants: ["今天咖啡喝了{n}杯，心跳快到有點不舒服", "咖啡喝太多，手有點抖，心一直怦怦跳"]
+    n: [3, 4]
+    prob: 0.013
+    window: ["13:00", "19:00"]
+    effects: {anxiety: 0.2, energy: 0.1, sleepiness: -0.2, focus: -0.1}
+    status: "☕ 咖啡喝太多心悸"
+    tags: [coffee]
+
+  - id: overate
+    text: "中午吃太飽，整個下午都昏昏欲睡"
+    prob: 0.02
+    variants: ["午餐吃到撐，下午一直想睡", "中午不小心吃太多，整個下午都在消化"]
+    window: ["12:30", "16:00"]
+    effects: {sleepiness: 0.25, hunger: -0.4, focus: -0.15, energy: -0.1}
+    status: "😪 吃太飽好睏"
+    tags: [any]
+    excludes: [forgot_lunch]
+
+  - id: forgot_lunch
+    text: "忙到忘記吃午餐，餓到有點頭暈"
+    variants: ["一回神已經下午三點，午餐還沒吃", "忙到午餐只吃了一顆茶葉蛋"]
+    prob: 0.013
+    window: ["13:00", "17:00"]
+    effects: {hunger: 0.45, irritability: 0.15, energy: -0.1}
+    tags: [any]
+
+  - id: midnight_craving
+    text: "半夜突然好想吃鹹酥雞"
+    prob: 0.018
+    kinds: [homebody]
+    variants: ["半夜肚子餓，好想吃泡麵加蛋", "深夜突然很想吃炸的東西，忍得很辛苦"]
+    window: ["22:00", "01:30"]
+    effects: {hunger: 0.35, mood: 0.05}
+    status: "🍗 好想吃鹹酥雞"
+    tags: [any]
+
+  - id: leg_cramp
+    text: "半夜腳抽筋痛醒，現在小腿還痠痠的"
+    prob: 0.005
+    window: ["04:00", "12:00"]
+    effects: {sleepiness: 0.15, sickness: 0.1, mood: -0.05, soreness: 0.35}
+    tags: [any]
+
+  - id: mouth_ulcer
+    text: "嘴巴破了一個洞，吃什麼都痛"
+    prob: 0.007
+    lasts_days: 3
+    followups: ["嘴破還沒好，吃東西還是會痛", "嘴破快好了，吃東西比較不痛了"]
+    window: ["08:00", "23:59"]
+    effects: {sickness: 0.1, irritability: 0.1, mood: -0.05}
+    tags: [any]
+
+  - id: slept_great
+    text: "昨晚睡得超好，一覺到天亮，精神很好"
+    prob: 0.022
+    variants: ["昨晚難得一覺到天亮，起床覺得整個人重開機了", "睡了好久好飽的一覺，今天精神不錯"]
+    window: ["06:00", "20:00"]
+    effects: {energy: 0.2, sleepiness: -0.2, mood: 0.1, relaxed: 0.2}
+    tags: [any]
+    excludes: [woke_by_noise, nightmare, cat_wake_up]
+
+  - id: nightmare
+    text: "做了一個很可怕的惡夢，醒來心還在跳"
+    prob: 0.013
+    window: ["05:00", "12:00"]
+    effects: {anxiety: 0.2, mood: -0.1, sleepiness: 0.1}
+    status: "😨 做了惡夢"
+    show_when_sleeping: true
+    tags: [any]
+    excludes: [good_dream]
+
+  - id: good_dream
+    text: "做了一個很甜的夢，醒來心情超好"
+    prob: 0.01
+    window: ["06:00", "13:00"]
+    effects: {mood: 0.15, excitement: 0.1, curious: 0.2}
+    tags: [any]
+
+  - id: hiccups
+    text: "打嗝打了快半小時停不下來"
+    prob: 0.005
+    effects: {irritability: 0.05, boredom: -0.05}
+    tags: [any]
+
+  - id: workout_sore
+    text: "前幾天運動太猛，今天全身痠痛"
+    variants: ["前天運動太認真，今天全身痠到不想動", "運動完的痠痛來了，連抬手都痛"]
+    prob: 0.02
+    kinds: [active]
+    lasts_days: 2
+    followups: ["肌肉痠痛第二天，下樓梯還是很痛"]
+    window: ["07:00", "23:00"]
+    effects: {sickness: 0.15, energy: -0.1, soreness: 0.5}
+    status: "🥵 全身痠痛"
+    tags: [sports]
+
+  - id: weight_gain
+    text: "量體重發現胖了兩公斤，決定今天少吃一點"
+    prob: 0.007
+    window: ["07:00", "23:00"]
+    effects: {mood: -0.1, hunger: 0.1, stress: 0.1, insecure: 0.25}
+    tags: [any]
+
+  - id: haircut_good
+    text: "去剪頭髮，剪得很滿意"
+    prob: 0.006
+    kinds: [outdoor]
+    memorable: true
+    window: ["14:00", "23:00"]
+    effects: {mood: 0.2, excitement: 0.1}
+    status: "💇 剪了新髮型"
+    tags: [any]
+    excludes: [haircut_bad]
+    cooldown_days: 21
+
+  - id: haircut_bad
+    text: "頭髮剪壞了，瀏海太短很想哭"
+    prob: 0.004
+    kinds: [outdoor]
+    memorable: true
+    window: ["14:00", "23:59"]
+    effects: {mood: -0.2, irritability: 0.1, social: -0.1, shy: 0.25, insecure: 0.2}
+    status: "😭 頭髮剪壞了"
+    tags: [any]
+    cooldown_days: 45
+
+  - id: dentist
+    text: "去看牙醫洗牙，牙齦現在還痠痠的"
+    prob: 0.005
+    kinds: [outdoor]
+    window: ["10:00", "19:00"]
+    effects: {anxiety: 0.1, sickness: 0.1, mood: -0.05}
+    status: "🦷 看牙醫"
+    tags: [any]
+
+  - id: mosquito_bites
+    text: "被蚊子叮了好幾個包，癢到睡不著"
+    prob: 0.02
+    window: ["21:00", "04:00"]
+    effects: {irritability: 0.2, sleepiness: -0.05}
+    status: "🦟 被蚊子咬爛"
+    tags: [any]
+    months: [4, 5, 6, 7, 8, 9, 10]
+
+  - id: sunburn
+    text: "出門忘記擦防曬，手臂被曬到又紅又痛"
+    weather: clear
+    prob: 0.01
+    kinds: [outdoor]
+    lasts_days: 2
+    followups: ["前天曬傷的地方開始脫皮，好癢"]
+    window: ["13:00", "23:00"]
+    effects: {sickness: 0.1, irritability: 0.1, sweaty: 0.25}
+    tags: [outdoors, sports]
+    months: [5, 6, 7, 8, 9]
+
+  - id: hangover
+    text: "昨晚喝太多，今天宿醉頭好痛"
+    prob: 0.007
+    kinds: [sick, party]
+    window: ["08:00", "16:00"]
+    effects: {sickness: 0.3, energy: -0.2, focus: -0.2}
+    status: "🥴 宿醉中"
+    tags: [extrovert]
+
+  # ───────── 天氣與季節 ─────────
+  - id: rain_no_umbrella
+    text: "下大雨沒帶傘，全身淋成落湯雞"
+    variants: ["出門沒看天氣，被大雨淋到鞋子都濕了", "雨突然下超大，躲在騎樓等了好久"]
+    weather: rain
+    prob: 0.018
+    kinds: [outdoor]
+    window: ["12:00", "20:00"]
+    effects: {mood: -0.15, irritability: 0.2, sickness: 0.05, chilly: 0.25}
+    status: "🌧️ 淋成落湯雞"
+    tags: [any]
+    excludes: [nice_weather_walk, hot_humid]
+
+  - id: typhoon
+    text: "颱風來了，外面風雨很大，只能窩在家"
+    weather: typhoon
+    prob: 0.013
+    scope: area
+    kinds: [bad_weather, homebody]
+    lasts_days: 2
+    followups: ["颱風還沒走，外面風雨還是很大，繼續窩在家"]
+    memorable: true
+    window: ["00:00", "23:59"]
+    effects: {boredom: 0.2, anxiety: 0.1}
+    status: "🌀 颱風天窩在家"
+    tags: [any]
+    months: [7, 8, 9, 10]
+    excludes: [nice_weather_walk, rain_no_umbrella, typhoon_day_off]
+
+  - id: typhoon_day_off
+    text: "放颱風假！突然多出一天假"
+    weather: offline
+    prob: 0.006
+    scope: area
+    kinds: [bad_weather]
+    memorable: true
+    window: ["06:00", "23:59"]
+    effects: {mood: 0.3, excitement: 0.3, stress: -0.2, relaxed: 0.25, playful: 0.2}
+    status: "🎉 放颱風假"
+    tags: [student, worker, office]
+    days: weekday
+    months: [7, 8, 9, 10]
+    excludes: [nice_weather_walk]
+
+  - id: earthquake
+    text: "剛剛地震搖好大，嚇了一跳"
+    weather: offline
+    prob: 0.007
+    scope: area
+    memorable: true
+    effects: {anxiety: 0.25, excitement: 0.1}
+    status: "😱 剛剛地震"
+    tags: [any]
+
+  - id: power_outage
+    text: "整棟樓突然停電，什麼都不能做"
+    prob: 0.004
+    scope: building
+    memorable: true
+    effects: {boredom: 0.3, irritability: 0.2, sweaty: 0.1}
+    status: "🕯️ 停電中"
+    tags: [any]
+
+  - id: water_outage
+    text: "今天整棟停水，不能洗澡好崩潰"
+    prob: 0.004
+    scope: building
+    memorable: true
+    window: ["09:00", "21:00"]
+    effects: {irritability: 0.2, mood: -0.1}
+    status: "🚱 停水中"
+    tags: [any]
+
+  - id: cold_wave
+    text: "寒流來，冷到不想離開被窩"
+    weather: cold_wave
+    prob: 0.03
+    scope: area
+    kinds: [bad_weather]
+    window: ["00:00", "23:59"]
+    effects: {energy: -0.1, sleepiness: 0.15, mood: -0.05, chilly: 0.45}
+    status: "🥶 寒流好冷"
+    tags: [any]
+    months: [12, 1, 2]
+    excludes: [hot_humid, nice_weather_walk]
+
+  - id: hot_humid
+    text: "天氣悶熱到爆，整個人黏黏的"
+    weather: hot
+    prob: 0.03
+    scope: area
+    window: ["10:00", "20:00"]
+    effects: {irritability: 0.2, energy: -0.1, sweaty: 0.45}
+    status: "🥵 熱到融化"
+    tags: [any]
+    months: [5, 6, 7, 8, 9]
+
+  - id: nice_weather_walk
+    text: "天氣很好，出去散步了一下，心情很好"
+    weather: clear
+    prob: 0.022
+    kinds: [outdoor, leisure]
+    variants: ["天氣好到不出門可惜，出去晃了一圈，心情變好", "趁天氣不錯出門走走，曬了一下太陽很舒服"]
+    window: ["09:00", "18:00"]
+    effects: {mood: 0.2, energy: 0.05, stress: -0.1, relaxed: 0.3}
+    status: "🌤️ 出門散步"
+    tags: [any]
+
+  - id: plum_rain
+    text: "梅雨季一直下雨，衣服都晾不乾"
+    weather: rain
+    prob: 0.04
+    scope: area
+    kinds: [bad_weather]
+    window: ["08:00", "23:00"]
+    effects: {mood: -0.1, irritability: 0.1, boredom: 0.1}
+    tags: [any]
+    months: [5, 6]
+
+  - id: bad_air
+    text: "空氣品質很差，外面霧濛濛的，喉嚨癢癢的"
+    prob: 0.013
+    scope: area
+    window: ["07:00", "20:00"]
+    effects: {mood: -0.05, sickness: 0.05}
+    tags: [any]
+    months: [11, 12, 1, 2, 3, 4]
+
+  - id: thunderstorm
+    text: "下午突然下起西北雨，雷打得超大聲"
+    weather: thunder
+    prob: 0.02
+    scope: area
+    kinds: [bad_weather]
+    window: ["14:00", "18:00"]
+    effects: {anxiety: 0.05, mood: -0.05}
+    status: "⛈️ 外面在打雷"
+    tags: [any]
+    months: [5, 6, 7, 8, 9]
+
+  - id: chilly_morning
+    text: "早上突然變冷，衣服穿太少一直發抖"
+    weather: cool
+    prob: 0.013
+    window: ["06:00", "13:00"]
+    effects: {sickness: 0.05, irritability: 0.1, chilly: 0.4}
+    tags: [any]
+    months: [10, 11, 12, 1, 2, 3]
+
+  - id: rainbow
+    text: "雨停之後看到彩虹，趕快拍了照"
+    weather: after_rain
+    prob: 0.005
+    window: ["14:00", "20:00"]
+    effects: {mood: 0.15, excitement: 0.1}
+    tags: [any]
+
+  - id: ghost_month
+    text: "鬼月到了，晚上走在路上有點毛毛的"
+    prob: 0.02
+    window: ["20:00", "02:00"]
+    effects: {anxiety: 0.1}
+    tags: [any]
+    months: [8]
+
+  # ───────── 家裡 ─────────
+  - id: neighbor_renovation
+    text: "樓裡有人在裝潢，電鑽聲從早上吵到現在"
+    prob: 0.013
+    scope: building
+    lasts_days: 3
+    followups: ["樓裡的裝潢還沒結束，今天又從一早敲到下午", "裝潢好像快做完了，今天只吵了一下下"]
+    window: ["09:00", "17:00"]
+    effects: {irritability: 0.3, focus: -0.2}
+    status: "🔨 鄰居裝潢好吵"
+    tags: [any]
+    days: weekday
+
+  - id: woke_by_noise
+    text: "半夜一直有改裝機車呼嘯而過，被吵醒好幾次"
+    variants: ["半夜樓下有人一直按喇叭，被吵醒好幾次", "半夜巷子裡有人在吵架，吵到睡不著"]
+    prob: 0.013
+    scope: building
+    window: ["01:00", "10:00"]
+    effects: {sleepiness: 0.2, irritability: 0.2}
+    status: "😤 被吵醒"
+    show_when_sleeping: true
+    tags: [any]
+
+  - id: washer_broke
+    text: "洗衣機壞了，只好抱著衣服去自助洗衣店"
+    prob: 0.004
+    lasts_days: 2
+    followups: ["洗衣機還沒修好，又抱著衣服去自助洗衣店"]
+    window: ["10:00", "22:00"]
+    effects: {irritability: 0.15, stress: 0.1}
+    tags: [any]
+
+  - id: cockroach
+    text: "家裡出現一隻會飛的蟑螂，嚇到尖叫"
+    prob: 0.015
+    window: ["19:00", "02:00"]
+    effects: {anxiety: 0.25, irritability: 0.1}
+    status: "🪳 跟蟑螂對峙中"
+    tags: [any]
+    months: [4, 5, 6, 7, 8, 9, 10]
+
+  - id: big_cleaning
+    text: "大掃除把房間整理乾淨，超有成就感"
+    prob: 0.015
+    window: ["13:00", "23:00"]
+    effects: {mood: 0.2, energy: -0.1, stress: -0.1, proud: 0.35}
+    status: "🧹 大掃除中"
+    tags: [any]
+    days: weekend
+
+  - id: forgot_keys
+    text: "出門忘記帶鑰匙，在門口等了好久"
+    prob: 0.006
+    kinds: [outdoor]
+    window: ["10:00", "22:00"]
+    effects: {irritability: 0.2, mood: -0.1}
+    tags: [any]
+
+  - id: internet_down
+    text: "家裡網路斷線，一直連不上"
+    prob: 0.007
+    effects: {irritability: 0.25, boredom: 0.2}
+    status: "📶 網路斷線中"
+    tags: [any]
+
+  - id: package_arrived
+    text: "網購的包裹到了，拆箱好開心"
+    prob: 0.022
+    variants: ["等好久的包裹到了，馬上拆", "收到網購的東西，拆箱的時候超開心"]
+    window: ["12:00", "21:00"]
+    effects: {mood: 0.15, excitement: 0.2}
+    status: "📦 拆包裹中"
+    tags: [any]
+
+  - id: wrong_delivery
+    text: "外送送錯餐，等了一個小時拿到別人的便當"
+    prob: 0.007
+    window: ["11:30", "21:00"]
+    effects: {irritability: 0.25, hunger: 0.25, mood: -0.1}
+    status: "🛵 外送送錯了"
+    tags: [any]
+
+  - id: missed_garbage_truck
+    text: "沒追到垃圾車，垃圾又要多放一天"
+    prob: 0.013
+    window: ["19:00", "23:00"]
+    effects: {irritability: 0.1, mood: -0.05}
+    tags: [any]
+    days: weekday
+
+  - id: aircon_broke
+    text: "冷氣壞了，熱到睡不著"
+    weather: hot
+    prob: 0.005
+    lasts_days: 2
+    followups: ["冷氣還沒修好，昨晚又熱到睡不好"]
+    memorable: true
+    window: ["20:00", "06:00"]
+    effects: {irritability: 0.25, sleepiness: 0.1, sweaty: 0.45}
+    status: "🥵 冷氣壞了"
+    show_when_sleeping: true
+    tags: [any]
+    months: [6, 7, 8, 9]
+    cooldown_days: 60
+
+  - id: phone_dropped
+    text: "手機摔到地上，螢幕裂了"
+    prob: 0.006
+    memorable: true
+    effects: {mood: -0.25, stress: 0.15, anxiety: 0.1}
+    status: "📱 手機螢幕裂了"
+    tags: [any]
+    cooldown_days: 120
+
+  - id: phone_low_battery
+    text: "手機忘記充電，一整天都開省電模式"
+    prob: 0.013
+    window: ["10:00", "22:00"]
+    effects: {anxiety: 0.1, social: -0.1}
+    status: "🪫 手機快沒電"
+    tags: [any]
+
+  - id: computer_crash
+    text: "電腦當機，剛剛做的東西沒存到"
+    prob: 0.007
+    window: ["10:00", "23:59"]
+    effects: {stress: 0.25, mood: -0.2, irritability: 0.2}
+    status: "💻 電腦當機崩潰中"
+    tags: [office, freelancer, creative, student, worker, gaming]
+
+  - id: chores_pile
+    text: "衣服跟碗盤都堆了一大堆還沒洗"
+    variants: ["衣服堆到快沒得穿，碗也泡在水槽好幾天了", "家裡亂到看不下去，可是還是不想收"]
+    prob: 0.015
+    window: ["18:00", "23:59"]
+    effects: {stress: 0.1, boredom: 0.05}
+    tags: [lives_alone]
+
+  - id: rent_increase
+    text: "房東說下個月要漲房租"
+    prob: 0.004
+    memorable: true
+    window: ["12:00", "23:59"]
+    effects: {stress: 0.25, anxiety: 0.2, mood: -0.15}
+    tags: [lives_alone]
+    cooldown_days: 300
+    max_per_year: 1
+
+  - id: plant_bloom
+    text: "陽台的盆栽開花了"
+    prob: 0.005
+    window: ["07:00", "18:00"]
+    effects: {mood: 0.1, proud: 0.2}
+    tags: [any]
+
+  - id: temple_firecrackers
+    text: "附近廟會放鞭炮放了一整個下午"
+    prob: 0.005
+    scope: area
+    window: ["13:00", "19:00"]
+    effects: {irritability: 0.15, focus: -0.1}
+    tags: [any]
+    days: weekend
+
+  # ───────── 吃東西 ─────────
+  - id: bubble_tea
+    text: "買了一杯珍奶，甜甜的心情變好"
+    prob: 0.025
+    variants: ["下午買了一杯半糖少冰的珍奶，整個人被療癒", "嘴饞去買了手搖飲，喝到第一口就覺得值得"]
+    window: ["13:00", "18:00"]
+    effects: {mood: 0.15, hunger: -0.1, energy: 0.05}
+    status: "🧋 喝珍奶中"
+    tags: [any]
+
+  - id: night_market
+    text: "去逛夜市，吃了好多東西"
+    prob: 0.013
+    kinds: [outdoor, social, leisure]
+    window: ["18:00", "23:00"]
+    effects: {mood: 0.2, hunger: -0.4, excitement: 0.15}
+    status: "🏮 逛夜市"
+    tags: [any]
+
+  - id: hot_pot
+    text: "天氣冷冷的去吃火鍋，好幸福"
+    weather: cool
+    prob: 0.015
+    kinds: [social]
+    window: ["18:00", "22:30"]
+    effects: {mood: 0.2, hunger: -0.35, chilly: -0.3, relaxed: 0.15}
+    status: "🍲 吃火鍋"
+    tags: [any]
+    months: [11, 12, 1, 2, 3]
+
+  - id: mango_ice
+    text: "吃了一碗芒果冰，超消暑"
+    prob: 0.015
+    window: ["13:00", "18:00"]
+    effects: {mood: 0.15, hunger: -0.1, sweaty: -0.2}
+    status: "🍧 吃芒果冰"
+    tags: [any]
+    months: [5, 6, 7, 8, 9]
+
+  - id: breakfast_bonus
+    text: "早餐店阿姨多送了一顆荷包蛋"
+    prob: 0.01
+    window: ["07:00", "12:00"]
+    effects: {mood: 0.15, touched: 0.35}
+    tags: [any]
+
+  - id: long_queue
+    text: "排了一個小時才買到排隊名店，有點累但好吃"
+    prob: 0.005
+    kinds: [outdoor]
+    window: ["11:00", "20:00"]
+    effects: {mood: 0.05, irritability: 0.1, boredom: 0.1}
+    tags: [any]
+
+  - id: cooked_well
+    text: "自己煮了一頓晚餐，意外地好吃"
+    variants: ["隨便用冰箱剩的東西煮了一鍋，結果很好吃", "自己煮了晚餐，比外面買的還好吃"]
+    prob: 0.02
+    window: ["18:00", "22:00"]
+    effects: {mood: 0.2, hunger: -0.3, excitement: 0.05, proud: 0.35}
+    status: "🍳 煮飯中"
+    tags: [cooking]
+    excludes: [cooking_fail]
+
+  - id: cooking_fail
+    text: "煮飯煮到燒焦，只好叫外送"
+    prob: 0.01
+    window: ["18:00", "22:00"]
+    effects: {mood: -0.1, irritability: 0.1}
+    tags: [cooking]
+
+  - id: new_recipe
+    text: "照著影片學了一道新菜，成功了"
+    prob: 0.01
+    window: ["17:00", "22:00"]
+    effects: {mood: 0.15, excitement: 0.15, focus: 0.1, proud: 0.35, curious: 0.15}
+    tags: [cooking]
+    excludes: [cooking_fail]
+
+  # ───────── 通勤與交通 ─────────
+  - id: mrt_delay
+    text: "捷運誤點，在月台擠了好久"
+    prob: 0.013
+    kinds: [outdoor, work]
+    window: ["07:30", "10:30"]
+    effects: {irritability: 0.2, stress: 0.1}
+    status: "🚇 捷運誤點"
+    tags: [office, worker, student]
+    days: weekday
+
+  - id: missed_bus
+    text: "公車剛好在面前開走，又等了二十分鐘"
+    variants: ["差一步沒趕上公車，下一班要等好久", "公車在眼前開走，只好走路走到下一站"]
+    prob: 0.013
+    kinds: [outdoor]
+    window: ["08:00", "20:00"]
+    effects: {irritability: 0.15, boredom: 0.1}
+    tags: [any]
+
+  - id: overslept_late
+    text: "睡過頭，差點遲到"
+    prob: 0.013
+    kinds: [work]
+    window: ["07:00", "12:00"]
+    effects: {anxiety: 0.2, stress: 0.15, energy: -0.05}
+    status: "🏃 差點遲到"
+    tags: [worker, office, student]
+    days: weekday
+
+  - id: workday_morning_blues
+    text: "上班日的早上，完全不想起床"
+    n: [3, 6]
+    prob: 0.025
+    kinds: [work]
+    variants: ["早上鬧鐘響了{n}次才爬起來，完全不想出門", "又是要上工的早上，賴床賴到最後一刻"]
+    window: ["06:30", "11:00"]
+    effects: {mood: -0.1, energy: -0.1, sleepiness: 0.15}
+    tags: [worker, office, student]
+    days: weekday
+
+  - id: scooter_no_gas
+    text: "機車沒油，牽去加油站牽到滿身汗"
+    prob: 0.007
+    kinds: [outdoor]
+    window: ["09:00", "21:00"]
+    effects: {irritability: 0.2, energy: -0.1, sweaty: 0.3}
+    status: "🛵 機車沒油了"
+    tags: [scooter]
+
+  - id: scooter_flat_tire
+    text: "機車爆胎，只好牽去車行"
+    prob: 0.004
+    kinds: [outdoor]
+    window: ["09:00", "21:00"]
+    effects: {irritability: 0.2, stress: 0.1}
+    tags: [scooter]
+    excludes: [scooter_no_gas]
+
+  - id: parking_ticket
+    text: "機車停錯位置被開紅單"
+    prob: 0.004
+    window: ["10:00", "22:00"]
+    effects: {mood: -0.2, irritability: 0.2, stress: 0.1}
+    status: "🧾 被開紅單"
+    tags: [scooter]
+
+  - id: traffic_jam
+    text: "路上大塞車，平常十分鐘的路騎了四十分鐘"
+    prob: 0.01
+    kinds: [outdoor]
+    window: ["17:00", "20:00"]
+    effects: {irritability: 0.15, energy: -0.05}
+    tags: [scooter]
+
+  - id: youbike_ride
+    text: "騎 YouBike 去河堤吹風，好舒服"
+    weather: dry
+    prob: 0.01
+    kinds: [outdoor, active, leisure]
+    window: ["15:00", "21:00"]
+    effects: {mood: 0.2, energy: 0.05, stress: -0.1, relaxed: 0.3}
+    status: "🚲 河堤騎車中"
+    tags: [outdoors, sports]
+
+  # ───────── 工作與學校 ─────────
+  - id: scolded_by_boss
+    text: "被老闆唸了一頓，心情很差"
+    prob: 0.015
+    kinds: [work]
+    memorable: true
+    window: ["10:00", "20:00"]
+    effects: {mood: -0.25, stress: 0.25, irritability: 0.15, insecure: 0.3}
+    status: "😮‍💨 被老闆唸"
+    tags: [worker, office]
+    days: weekday
+    excludes: [report_praised]
+
+  - id: report_praised
+    text: "報告被稱讚了，有點得意"
+    prob: 0.013
+    window: ["10:00", "20:00"]
+    effects: {mood: 0.25, excitement: 0.15, stress: -0.1, proud: 0.5}
+    status: "✨ 被稱讚了"
+    tags: [worker, office, student]
+    days: weekday
+
+  - id: overtime
+    text: "被迫加班到很晚"
+    prob: 0.02
+    kinds: [busy, work]
+    off_arc: 0.5
+    window: ["18:00", "23:00"]
+    effects: {energy: -0.2, stress: 0.2, irritability: 0.15, social: -0.15}
+    status: "💼 加班中"
+    tags: [office, worker]
+    days: weekday
+
+  - id: meeting_marathon
+    text: "一整天開會開不完"
+    prob: 0.015
+    kinds: [busy, work]
+    window: ["09:00", "18:00"]
+    effects: {energy: -0.15, boredom: 0.2, focus: -0.1}
+    status: "🗣️ 開會開不完"
+    tags: [office]
+    days: weekday
+
+  - id: payday
+    text: "發薪日！看到薪水入帳了"
+    variants: ["薪水入帳了，看到數字心情好一點", "發薪日，先把房租跟帳單繳一繳"]
+    prob: 0.015
+    window: ["09:00", "23:59"]
+    effects: {mood: 0.2, excitement: 0.15, stress: -0.1}
+    status: "💰 發薪日"
+    tags: [worker, office]
+
+  - id: coworker_snacks
+    text: "同事分零食給大家，下午茶吃得很開心"
+    prob: 0.015
+    window: ["14:00", "18:00"]
+    effects: {mood: 0.1, hunger: -0.15, social: 0.1}
+    tags: [office]
+    days: weekday
+
+  - id: deadline_crunch
+    text: "截止日快到了，一直在趕進度"
+    prob: 0.018
+    kinds: [busy]
+    off_arc: 0.3
+    window: ["10:00", "23:59"]
+    effects: {stress: 0.3, focus: 0.2, social: -0.15}
+    status: "⏰ 趕截止中"
+    tags: [worker, office, freelancer, student, creative]
+
+  - id: client_revisions
+    text: "客戶又改需求，好多東西要重做"
+    prob: 0.013
+    kinds: [busy]
+    window: ["11:00", "22:00"]
+    effects: {mood: -0.2, stress: 0.25, irritability: 0.25}
+    status: "😤 客戶又改了"
+    tags: [freelancer, creative]
+    excludes: [new_commission]
+
+  - id: new_commission
+    text: "接到一個新案子，有錢賺了"
+    prob: 0.01
+    memorable: true
+    window: ["10:00", "23:00"]
+    effects: {mood: 0.2, excitement: 0.2, stress: 0.05}
+    status: "✍️ 接到新案子"
+    tags: [freelancer, creative]
+
+  - id: late_payment
+    text: "客戶拖款拖了兩個月還沒付"
+    prob: 0.006
+    window: ["10:00", "23:00"]
+    effects: {stress: 0.2, anxiety: 0.15, mood: -0.1}
+    tags: [freelancer]
+
+  - id: exam_failed
+    text: "考試考砸了，很沮喪"
+    prob: 0.01
+    kinds: [busy]
+    memorable: true
+    window: ["11:00", "23:59"]
+    effects: {mood: -0.3, stress: 0.2, anxiety: 0.15, insecure: 0.35}
+    status: "📝 考試考砸了"
+    tags: [student]
+    days: weekday
+    excludes: [exam_good]
+    months: [1, 3, 4, 5, 6, 9, 10, 11, 12]   # 考試只在學期中（2 月開學前、7–8 月暑假不考）
+
+  - id: exam_good
+    text: "考試成績出來，考得比想像中好"
+    prob: 0.01
+    memorable: true
+    window: ["11:00", "23:59"]
+    effects: {mood: 0.25, excitement: 0.2, stress: -0.15, proud: 0.4}
+    status: "💯 考得不錯"
+    tags: [student]
+    days: weekday
+    months: [1, 3, 4, 5, 6, 9, 10, 11, 12]   # 同上：學期中才有成績
+
+  - id: exam_cramming
+    text: "明天要考試，在臨時抱佛腳"
+    prob: 0.018
+    kinds: [busy]
+    off_arc: 0.3
+    window: ["19:00", "02:00"]
+    effects: {stress: 0.3, focus: 0.2, anxiety: 0.2}
+    status: "📚 抱佛腳中"
+    tags: [student]
+    months: [1, 3, 4, 5, 6, 9, 10, 11, 12]   # 同上：學期中才抱佛腳
+
+  - id: group_project_slacker
+    text: "分組報告的組員都不做事，氣死"
+    variants: ["分組報告只有自己在做，其他人都說「好」然後消失", "組員交來的部分根本不能用，只好自己重做"]
+    prob: 0.013
+    kinds: [busy]
+    window: ["12:00", "23:59"]
+    effects: {irritability: 0.3, stress: 0.2}
+    tags: [student]
+    months: [1, 2, 3, 4, 5, 6, 9, 10, 11, 12]   # 學期中才有分組報告（暑假 7–8 月沒有）
+
+  - id: class_cancelled
+    text: "教授臨時停課，多出一段空堂"
+    prob: 0.01
+    window: ["08:00", "17:00"]
+    effects: {mood: 0.15, boredom: 0.05, stress: -0.05, relaxed: 0.2}
+    status: "🙌 停課啦"
+    tags: [student]
+    days: weekday
+    months: [1, 2, 3, 4, 5, 6, 9, 10, 11, 12]   # 學期中才有課可以停
+
+  - id: productive_day
+    text: "今天效率超好，把待辦清單全部做完"
+    prob: 0.013
+    variants: ["今天效率超好，待辦清單一項一項劃掉", "難得手感很好，該做的事都做完了，超有成就感"]
+    window: ["13:00", "23:59"]
+    effects: {focus: 0.2, mood: 0.2, stress: -0.15, proud: 0.4}
+    status: "✅ 效率爆棚"
+    tags: [any]
+    excludes: [procrastination]
+
+  - id: procrastination
+    text: "一直拖延該做的事，越拖越焦慮"
+    variants: ["該做的事拖了一整天，越拖越心虛", "一直想著等一下再做，結果天都黑了"]
+    prob: 0.018
+    kinds: [busy]
+    window: ["12:00", "23:59"]
+    effects: {stress: 0.2, anxiety: 0.15, focus: -0.15}
+    tags: [any]
+
+  - id: computer_update
+    text: "電腦開機突然跑更新，等了半小時"
+    prob: 0.006
+    window: ["09:00", "18:00"]
+    effects: {irritability: 0.15, boredom: 0.1}
+    tags: [office, freelancer, creative, student, gaming]
+
+  # ───────── 人際 ─────────
+  - id: friend_dinner
+    text: "朋友約吃飯，聊了很多"
+    prob: 0.018
+    kinds: [social, outdoor]
+    variants: ["跟朋友約吃晚餐，聊到店家要打烊才走", "朋友臨時約吃飯，邊吃邊聊了好多近況"]
+    window: ["18:00", "22:30"]
+    effects: {mood: 0.2, social: 0.15, loneliness: -0.2, excitement: 0.1, playful: 0.2}
+    status: "🍽️ 跟朋友吃飯"
+    tags: [any]
+    excludes: [plans_cancelled]
+
+  - id: family_call
+    text: "家人打電話來關心，聊了好久"
+    variants: ["家人打電話來問最近好不好，講了快一個小時", "跟家人視訊，被問了一堆有沒有好好吃飯"]
+    prob: 0.018
+    window: ["19:00", "22:30"]
+    effects: {mood: 0.1, loneliness: -0.15, social: 0.05, touched: 0.3}
+    status: "📞 跟家人講電話"
+    tags: [any]
+    excludes: [family_nagging]
+
+  - id: family_nagging
+    text: "家人打電話來一直念東念西"
+    prob: 0.01
+    window: ["19:00", "23:00"]
+    effects: {irritability: 0.2, stress: 0.1}
+    tags: [any]
+
+  - id: left_on_read
+    text: "傳訊息給朋友，一直被已讀不回"
+    variants: ["傳給朋友的訊息顯示已讀，等了好久都沒回", "群組裡講了一句話，大家都已讀沒人理"]
+    prob: 0.013
+    window: ["12:00", "23:59"]
+    effects: {loneliness: 0.2, anxiety: 0.1, mood: -0.1, insecure: 0.4}
+    tags: [any]
+
+  - id: old_friend_message
+    text: "很久沒聯絡的朋友突然傳訊息來"
+    prob: 0.01
+    window: ["12:00", "23:59"]
+    effects: {mood: 0.15, social: 0.1, loneliness: -0.1, excitement: 0.1, touched: 0.25, curious: 0.15}
+    tags: [any]
+
+  - id: wedding_invite
+    text: "收到朋友的喜帖，又要包紅包了"
+    prob: 0.004
+    memorable: true
+    window: ["12:00", "23:59"]
+    effects: {mood: 0.05, stress: 0.1}
+    tags: [any]
+    cooldown_days: 30
+
+  - id: plans_cancelled
+    text: "約好的人臨時放鳥"
+    prob: 0.01
+    window: ["17:00", "23:00"]
+    effects: {mood: -0.2, loneliness: 0.2, irritability: 0.1, insecure: 0.2}
+    status: "😑 被放鳥了"
+    tags: [any]
+
+  - id: social_drained
+    text: "參加聚會社交到電量耗盡，只想一個人待著"
+    prob: 0.01
+    kinds: [social]
+    window: ["20:00", "23:59"]
+    effects: {energy: -0.2, social: -0.3}
+    status: "🔋 社交電量耗盡"
+    tags: [introvert]
+
+  - id: lazy_at_home
+    text: "一個人在家耍廢，覺得很舒服"
+    prob: 0.025
+    kinds: [homebody, leisure]
+    window: ["12:00", "23:00"]
+    effects: {mood: 0.15, stress: -0.15, social: -0.1, boredom: 0.05, relaxed: 0.35}
+    status: "🛋️ 在家耍廢"
+    tags: [introvert, lives_alone]
+    days: weekend
+
+  - id: karaoke
+    text: "跟朋友去唱 KTV，唱到喉嚨都啞了"
+    prob: 0.01
+    kinds: [social, party, outdoor]
+    window: ["19:00", "02:00"]
+    effects: {mood: 0.25, excitement: 0.3, energy: -0.1, playful: 0.35}
+    status: "🎤 KTV 中"
+    tags: [extrovert, music]
+
+  - id: lonely_night
+    text: "晚上突然覺得好寂寞"
+    variants: ["晚上家裡安靜到有點寂寞", "夜深了突然很想有人可以說說話"]
+    prob: 0.02
+    window: ["21:00", "02:00"]
+    effects: {loneliness: 0.3, mood: -0.1, social: 0.1, insecure: 0.2}
+    tags: [lives_alone, introvert, night_owl]
+
+  - id: family_dinner
+    text: "跟家人一起吃晚餐，媽媽煮了一桌菜"
+    prob: 0.018
+    kinds: [social]
+    window: ["18:00", "21:30"]
+    effects: {mood: 0.15, hunger: -0.3, loneliness: -0.15, touched: 0.3}
+    tags: [family]
+
+  - id: family_argument
+    text: "跟家人小吵了一架"
+    prob: 0.007
+    memorable: true
+    window: ["18:00", "23:59"]
+    effects: {mood: -0.2, irritability: 0.25, stress: 0.1}
+    tags: [family]
+    excludes: [family_dinner]
+
+  - id: stranger_kindness
+    text: "東西掉了，路人幫忙撿起來，覺得世界很溫暖"
+    prob: 0.007
+    window: ["09:00", "21:00"]
+    effects: {mood: 0.1, touched: 0.45}
+    tags: [any]
+
+  - id: rude_stranger
+    text: "被路人莫名其妙兇了一下"
+    prob: 0.007
+    window: ["09:00", "21:00"]
+    effects: {mood: -0.1, irritability: 0.2}
+    tags: [any]
+
+  - id: outfit_compliment
+    text: "被人稱讚今天穿搭很好看"
+    prob: 0.007
+    window: ["10:00", "22:00"]
+    effects: {mood: 0.2, excitement: 0.1, shy: 0.35, proud: 0.2}
+    tags: [any]
+
+  - id: surprise_gift
+    text: "收到朋友寄來的小禮物"
+    prob: 0.006
+    window: ["12:00", "23:00"]
+    effects: {mood: 0.25, loneliness: -0.15, excitement: 0.15, touched: 0.5}
+    status: "🎁 收到小禮物"
+    tags: [any]
+
+  - id: scam_call
+    text: "接到詐騙電話，還好沒上當"
+    prob: 0.007
+    window: ["10:00", "20:00"]
+    effects: {irritability: 0.1, anxiety: 0.1}
+    tags: [any]
+
+  # ───────── 錢 ─────────
+  - id: overspent
+    text: "不小心網購買太多，看到帳單有點心痛"
+    variants: ["看信用卡帳單才發現這個月買太多了", "一不小心又網購了一堆，結帳完有點後悔"]
+    prob: 0.013
+    window: ["12:00", "23:59"]
+    effects: {stress: 0.15, mood: -0.05, anxiety: 0.1}
+    tags: [any]
+
+  - id: found_money
+    text: "在舊外套口袋找到一張五百塊"
+    prob: 0.004
+    memorable: true
+    window: ["10:00", "22:00"]
+    effects: {mood: 0.2, excitement: 0.15}
+    status: "💸 撿到五百塊"
+    tags: [any]
+    cooldown_days: 120
+
+  - id: receipt_lottery
+    text: "統一發票中了兩百塊！"
+    prob: 0.006
+    window: ["10:00", "23:00"]
+    effects: {mood: 0.2, excitement: 0.2}
+    status: "🧾 發票中獎"
+    tags: [any]
+    months: [1, 3, 5, 7, 9, 11]
+    cooldown_days: 60
+
+  - id: anniversary_sale
+    text: "百貨週年慶，買到想要很久的東西"
+    prob: 0.006
+    kinds: [outdoor]
+    window: ["13:00", "22:00"]
+    effects: {mood: 0.2, excitement: 0.2}
+    status: "🛍️ 週年慶戰利品"
+    tags: [any]
+    months: [10, 11, 12]
+
+  - id: bills_due
+    text: "一堆帳單要繳，看了好煩"
+    prob: 0.01
+    window: ["10:00", "23:00"]
+    effects: {stress: 0.2, mood: -0.1}
+    tags: [any]
+
+  - id: lost_easycard
+    text: "悠遊卡不見了，翻包包翻了半天"
+    prob: 0.005
+    window: ["08:00", "20:00"]
+    effects: {anxiety: 0.2, irritability: 0.15}
+    tags: [any]
+
+  - id: second_cup_half
+    text: "便利商店咖啡第二杯半價，一次買了兩杯"
+    variants: ["超商咖啡第二杯半價，忍不住又買了兩杯", "看到超商咖啡第二杯半價，順手買了兩杯"]
+    prob: 0.015
+    window: ["08:00", "17:00"]
+    effects: {mood: 0.1, energy: 0.1, sleepiness: -0.1}
+    tags: [coffee]
+
+  # ───────── 興趣與娛樂 ─────────
+  - id: gacha_jackpot
+    text: "遊戲抽到大獎，歐氣爆發"
+    prob: 0.013
+    kinds: [leisure]
+    window: ["12:00", "03:00"]
+    effects: {excitement: 0.4, mood: 0.25, proud: 0.35, playful: 0.25}
+    status: "🎉 抽到大獎！"
+    tags: [gaming, anime]
+    excludes: [gacha_fail]
+    cooldown_days: 21
+
+  - id: gacha_fail
+    text: "遊戲抽卡抽了一百抽都沒出，非洲人實錘"
+    variants: ["抽了{n}抽什麼都沒有，決定關掉遊戲冷靜", "抽卡又沒出，看著別人曬卡好想哭"]
+    n: [60, 120]
+    prob: 0.013
+    kinds: [leisure]
+    window: ["12:00", "03:00"]
+    effects: {mood: -0.15, irritability: 0.15}
+    status: "💀 抽卡全歪"
+    tags: [gaming, anime]
+
+  - id: losing_streak
+    text: "打遊戲連輸好幾場，氣到想摔手把"
+    variants: ["打遊戲連輸了{n}場，氣到直接關機", "遊戲一直輸，越打越氣"]
+    n: [3, 6]
+    prob: 0.015
+    kinds: [leisure]
+    window: ["19:00", "02:00"]
+    effects: {irritability: 0.3, mood: -0.1}
+    status: "🎮 連敗中"
+    tags: [gaming]
+
+  - id: new_game_release
+    text: "期待很久的遊戲今天發售，一直在玩"
+    prob: 0.005
+    kinds: [leisure]
+    memorable: true
+    window: ["18:00", "03:00"]
+    effects: {excitement: 0.3, focus: 0.2, social: -0.1, curious: 0.25}
+    status: "🎮 沉迷新遊戲"
+    tags: [gaming]
+    cooldown_days: 30
+
+  - id: binge_watching
+    text: "追劇追到停不下來，熬夜到好晚"
+    n: [4, 7]
+    prob: 0.02
+    kinds: [homebody, leisure]
+    variants: ["追劇追到停不下來，一回神已經半夜了", "說好只看一集，結果一口氣看了{n}集"]
+    window: ["22:00", "04:00"]
+    effects: {sleepiness: 0.2, excitement: 0.1, focus: 0.1, curious: 0.15}
+    status: "📺 追劇中"
+    tags: [any]
+
+  - id: sad_finale
+    text: "追的劇大結局好虐，哭了一場"
+    prob: 0.006
+    kinds: [leisure]
+    memorable: true
+    window: ["20:00", "02:00"]
+    effects: {mood: -0.15, excitement: 0.1, loneliness: 0.1, touched: 0.35}
+    tags: [any]
+
+  - id: anime_new_episode
+    text: "追的動畫更新了，看完超滿足"
+    variants: ["追的動畫更新了，這集好看到想馬上看下一集", "等了一週的動畫更新，看完很滿足"]
+    prob: 0.015
+    kinds: [leisure]
+    window: ["20:00", "01:00"]
+    effects: {mood: 0.15, excitement: 0.2}
+    status: "📺 看新番中"
+    tags: [anime]
+
+  - id: concert_tickets_fail
+    text: "搶演唱會門票沒搶到，系統一直卡"
+    prob: 0.005
+    window: ["11:00", "15:00"]
+    effects: {mood: -0.2, irritability: 0.3, stress: 0.1}
+    tags: [music]
+    excludes: [concert_tickets_win]
+
+  - id: concert_tickets_win
+    text: "搶到演唱會門票了！"
+    prob: 0.005
+    memorable: true
+    window: ["11:00", "23:59"]
+    effects: {excitement: 0.4, mood: 0.3, proud: 0.25}
+    status: "🎫 搶到票了！"
+    tags: [music]
+    cooldown_days: 60
+    max_per_year: 3
+
+  - id: song_on_repeat
+    text: "找到一首超好聽的新歌，一直單曲循環"
+    variants: ["挖到一首很好聽的歌，今天已經重播了{n}遍", "一首新歌一直卡在腦袋裡，乾脆整天單曲循環"]
+    n: [5, 20]
+    prob: 0.018
+    window: ["12:00", "01:00"]
+    effects: {mood: 0.1, excitement: 0.1}
+    status: "🎧 單曲循環中"
+    tags: [music]
+
+  - id: learned_song
+    text: "練了好幾天，終於把一首曲子練起來了"
+    prob: 0.007
+    window: ["14:00", "23:59"]
+    effects: {mood: 0.2, excitement: 0.15, proud: 0.45}
+    tags: [music]
+    cooldown_days: 60
+    max_per_year: 2
+
+  - id: finished_novel
+    text: "一口氣把一本小說看完了，餘韻還在"
+    prob: 0.013
+    kinds: [leisure]
+    window: ["14:00", "02:00"]
+    effects: {mood: 0.1, focus: 0.1, boredom: -0.2, touched: 0.2, curious: 0.15}
+    status: "📖 看書中"
+    tags: [reader]
+
+  - id: bookstore_haul
+    text: "逛書店，又忍不住買了好幾本書"
+    prob: 0.007
+    kinds: [outdoor, leisure]
+    window: ["13:00", "21:00"]
+    effects: {mood: 0.15, excitement: 0.1, curious: 0.35}
+    tags: [reader]
+
+  - id: nice_cafe
+    text: "發現一間很棒的咖啡廳，打算以後常來"
+    prob: 0.007
+    kinds: [outdoor, leisure]
+    window: ["13:00", "19:00"]
+    effects: {mood: 0.15, excitement: 0.1, relaxed: 0.25}
+    status: "☕ 在咖啡廳"
+    tags: [coffee]
+
+  - id: coffee_spill
+    text: "咖啡打翻在桌上，鍵盤差點遭殃"
+    prob: 0.007
+    window: ["09:00", "18:00"]
+    effects: {irritability: 0.2, mood: -0.1}
+    tags: [coffee]
+
+  - id: art_breakthrough
+    text: "畫圖突然開竅，畫出一張很滿意的作品"
+    variants: ["卡很久的畫法突然想通，畫出一張自己很滿意的", "今天手感超好，畫出來的東西比平常好一截"]
+    prob: 0.015
+    window: ["14:00", "03:00"]
+    effects: {mood: 0.25, excitement: 0.2, focus: 0.2, proud: 0.5}
+    status: "🎨 靈感爆發"
+    tags: [creative]
+    excludes: [creative_block]
+
+  - id: creative_block
+    text: "卡關了，什麼都想不出來"
+    prob: 0.018
+    window: ["13:00", "02:00"]
+    effects: {mood: -0.15, stress: 0.2, irritability: 0.15, insecure: 0.25}
+    status: "🫠 卡關中"
+    tags: [creative]
+
+  - id: gym_session
+    text: "去健身房練完，覺得自己很強"
+    variants: ["去健身房練了一個多小時，練完很有成就感", "今天重訓加了一點重量，練完覺得自己變強了"]
+    prob: 0.02
+    kinds: [active, outdoor]
+    window: ["17:00", "22:00"]
+    effects: {mood: 0.2, energy: -0.1, stress: -0.15, hunger: 0.2, soreness: 0.35, proud: 0.3}
+    status: "🏋️ 剛練完"
+    tags: [sports]
+
+  - id: hiking
+    text: "去爬山，山上的風景好美"
+    weather: dry
+    prob: 0.015
+    kinds: [outdoor, active]
+    memorable: true
+    window: ["07:00", "17:00"]
+    effects: {mood: 0.25, energy: -0.15, stress: -0.2, soreness: 0.4, proud: 0.25, relaxed: 0.15}
+    status: "⛰️ 去爬山"
+    tags: [outdoors, sports]
+    days: weekend
+
+  - id: beach_sunset
+    text: "去海邊吹風看夕陽"
+    weather: clear
+    prob: 0.006
+    kinds: [outdoor, leisure]
+    memorable: true
+    window: ["15:00", "20:00"]
+    effects: {mood: 0.25, stress: -0.15, relaxed: 0.35}
+    status: "🌅 海邊看夕陽"
+    tags: [outdoors]
+
+  - id: night_owl_flow
+    text: "深夜特別有精神，效率超高"
+    variants: ["過了半夜腦袋突然變清楚，一口氣做完好多事", "越晚越有精神，深夜效率比白天好太多"]
+    prob: 0.02
+    window: ["22:00", "03:00"]
+    effects: {energy: 0.15, focus: 0.25, sleepiness: -0.15, proud: 0.2}
+    tags: [night_owl]
+
+  - id: sunrise
+    text: "早起看到日出，覺得今天會很順"
+    variants: ["很早就醒了，剛好看到天亮的顏色，心情很好", "早起出門的時候太陽剛出來，覺得今天會不錯"]
+    prob: 0.02
+    window: ["05:30", "10:00"]
+    effects: {mood: 0.2, energy: 0.1}
+    status: "🌄 早起看日出"
+    tags: [early_bird]
+
+  - id: morning_jog
+    text: "一早去河濱慢跑，流了一身汗很舒服"
+    weather: dry
+    prob: 0.015
+    kinds: [outdoor, active]
+    window: ["06:00", "10:00"]
+    effects: {mood: 0.15, energy: 0.1, stress: -0.1, proud: 0.2, sweaty: 0.1}
+    status: "🏃 晨跑完"
+    tags: [early_bird, sports]
+
+  # ───────── 寵物 ─────────
+  - id: cat_wake_up
+    text: "一大早被貓踩臉叫醒討飯吃"
+    variants: ["天還沒亮就被貓在耳邊喵喵叫，起來倒飼料", "貓一大早跳到肚子上踩踩，被迫起床"]
+    prob: 0.03
+    window: ["05:00", "11:00"]
+    effects: {sleepiness: 0.15, irritability: 0.05, mood: 0.05}
+    status: "🐱 被貓叫醒"
+    show_when_sleeping: true
+    tags: [cat]
+
+  - id: cat_hairball
+    text: "貓吐毛球在床上"
+    variants: ["貓又在地毯上吐毛球，清了好久", "半夜聽到貓在嘔，起來一看果然是毛球"]
+    prob: 0.015
+    window: ["08:00", "23:59"]
+    effects: {irritability: 0.15, mood: -0.05}
+    tags: [cat]
+
+  - id: cat_cuddly
+    text: "貓今天特別黏人，一直窩在腿上"
+    variants: ["貓一直跟前跟後，走到哪跟到哪", "貓今天很愛撒嬌，一直討摸摸"]
+    prob: 0.025
+    window: ["12:00", "23:59"]
+    effects: {mood: 0.2, loneliness: -0.15, stress: -0.1, relaxed: 0.3, touched: 0.15}
+    status: "🐈 被貓黏住"
+    tags: [cat]
+
+  - id: cat_vet
+    text: "帶貓去看獸醫，牠一路上一直哀哀叫"
+    prob: 0.004
+    kinds: [outdoor]
+    memorable: true
+    window: ["10:00", "19:00"]
+    effects: {anxiety: 0.2, stress: 0.1}
+    status: "🏥 帶貓看醫生"
+    tags: [cat]
+    cooldown_days: 30
+
+  - id: dog_walk_park
+    text: "帶狗去公園散步，牠玩得超開心"
+    variants: ["帶狗去公園跑跑，牠追著球跑了好幾趟", "傍晚帶狗去公園，牠一直想跟別的狗玩"]
+    weather: dry
+    prob: 0.03
+    kinds: [outdoor]
+    window: ["16:00", "21:00"]
+    effects: {mood: 0.2, energy: 0.05, social: 0.05, playful: 0.25}
+    status: "🐕 遛狗中"
+    tags: [dog]
+
+  - id: dog_chewed_slippers
+    text: "狗把拖鞋咬爛了"
+    prob: 0.015
+    window: ["09:00", "22:00"]
+    effects: {irritability: 0.2, mood: -0.05}
+    tags: [dog]
+
+  - id: pet_cute_photo
+    text: "拍到寵物超可愛的照片，一直拿出來看"
+    variants: ["拍到一張寵物睡姿超好笑的照片，一直看", "幫寵物拍了一張超可愛的照片，設成手機桌布"]
+    prob: 0.02
+    window: ["10:00", "23:59"]
+    effects: {mood: 0.15, excitement: 0.1}
+    tags: [pet, cat, dog]
+
+  - id: stray_cat
+    text: "路上遇到一隻很親人的浪貓"
+    prob: 0.007
+    kinds: [outdoor]
+    window: ["10:00", "21:00"]
+    effects: {mood: 0.15}
+    tags: [any]
+
+  # ───────── 小確幸與心情 ─────────
+  - id: funny_video
+    text: "看到一個超好笑的影片，笑到肚子痛"
+    variants: ["朋友傳來一支好笑的影片，笑到停不下來", "滑到一支超蠢的影片，重看了{n}次還是笑"]
+    n: [3, 6]
+    prob: 0.018
+    kinds: [leisure]
+    window: ["12:00", "01:00"]
+    effects: {mood: 0.15, boredom: -0.15, playful: 0.4}
+    tags: [any]
+
+  - id: bored_day
+    text: "今天好無聊，什麼都不想做"
+    prob: 0.018
+    kinds: [homebody]
+    variants: ["今天整個人懶洋洋的，滑手機滑了一下午也不知道要幹嘛", "無聊到發慌，什麼事都提不起勁"]
+    window: ["12:00", "23:00"]
+    effects: {boredom: 0.3, energy: -0.05, mood: -0.05}
+    status: "😶 好無聊"
+    tags: [any]
+    excludes: [productive_day]
+
+  - id: sad_news
+    text: "看到一則很難過的新聞，心情悶悶的"
+    variants: ["滑到一則讓人很難過的新聞，看完一直悶悶的", "看到新聞報一件很令人心疼的事，心情一下子沉下來"]
+    prob: 0.013
+    window: ["09:00", "23:59"]
+    effects: {mood: -0.15, anxiety: 0.1}
+    tags: [any]
+
+  - id: bad_hair_day
+    text: "頭髮怎麼弄都不順，覺得今天很醜"
+    prob: 0.007
+    window: ["08:00", "16:00"]
+    effects: {mood: -0.1, social: -0.1, insecure: 0.3}
+    tags: [any]
+
+  - id: new_clothes
+    text: "買了新衣服，很期待穿出門"
+    prob: 0.007
+    window: ["13:00", "23:00"]
+    effects: {mood: 0.15, excitement: 0.15}
+    tags: [any]
+
+  - id: spilled_drink_bag
+    text: "飲料打翻在包包裡，東西都濕了"
+    prob: 0.006
+    window: ["09:00", "20:00"]
+    effects: {irritability: 0.2, mood: -0.1}
+    tags: [any]
+
+  - id: lost_umbrella
+    text: "傘又忘在店裡了，這個月第三把"
+    weather: rain
+    prob: 0.007
+    kinds: [outdoor]
+    window: ["10:00", "22:00"]
+    effects: {irritability: 0.1, mood: -0.05}
+    tags: [any]
+
+  - id: old_photos
+    text: "翻到以前的舊照片，有點懷念"
+    prob: 0.01
+    window: ["20:00", "01:00"]
+    effects: {mood: 0.05, loneliness: 0.1, touched: 0.3}
+    tags: [any]
+
+  - id: weekend_sleep_in
+    text: "假日睡到自然醒，好幸福"
+    prob: 0.04
+    kinds: [homebody]
+    window: ["08:00", "15:00"]
+    effects: {mood: 0.15, energy: 0.15, sleepiness: -0.2, relaxed: 0.3}
+    tags: [any]
+    days: weekend
+    excludes: [cat_wake_up, woke_by_noise, nightmare]
+
+  - id: convenience_store_prize
+    text: "便利商店集點終於換到想要的公仔"
+    prob: 0.007
+    window: ["10:00", "23:00"]
+    effects: {mood: 0.15, excitement: 0.15}
+    tags: [any]
+    cooldown_days: 120
+    max_per_year: 2
+
+  - id: lucky_green_lights
+    text: "今天出門一路綠燈，運氣好好"
+    prob: 0.007
+    window: ["08:00", "20:00"]
+    effects: {mood: 0.1}
+    tags: [any]
+
+  - id: daydream_future
+    text: "突然很認真在想自己以後要做什麼，有點迷惘"
+    prob: 0.01
+    window: ["22:00", "03:00"]
+    effects: {anxiety: 0.15, mood: -0.05, focus: -0.05, insecure: 0.25}
+    tags: [any]
