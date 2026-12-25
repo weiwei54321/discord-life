@@ -695,6 +695,15 @@ class CharacterBot(discord.Client):
         if getattr(access, "clock", 0) is None:
             access.clock = self.ctx.clock
         uid = msg.author_id
+        # 危機的話（「我想死」「遺言寫好了」）不受每日額度限制：額度用完也照樣進 pipeline，專線才送得出去。
+        # 不計入額度，也不加 💤
+        try:
+            from companion.state.crisis import crisis_keyword, crisis_plan
+            if crisis_keyword(msg.content or "") or crisis_plan(msg.content or ""):
+                log.info("quota bypassed for crisis message uid=%s", uid)
+                return None
+        except Exception:
+            log.exception("crisis check in quota gate failed")
         try:
             if msg.is_dm or msg.mentioned:
                 verdict = await consume(uid, message.id, self.char_id)

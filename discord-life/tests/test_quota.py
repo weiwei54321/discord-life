@@ -201,3 +201,17 @@ async def test_quota_command_for_user(logged, db, clock):
     i = inter(4242)
     await cmd(bot, "quota").callback(i)
     assert "名單" in i.response.sent[0][0]
+
+
+async def test_crisis_message_bypasses_quota(logged, db, clock):
+    """額度用完：一般訊息只拿到 💤，危機的話照樣進 pipeline（專線才送得出去），也不加 💤。"""
+    ctx, bot = await quota_bot(db, clock, quota=1)
+    assert await bot.handle_message(reactable(make_message(5, "hi", mid=1))) == "queued"
+    m2 = reactable(make_message(5, "還在嗎", mid=2))
+    assert await bot.handle_message(m2) == "over_quota"
+    m3 = reactable(make_message(5, "我真的不想活了", mid=3))
+    assert await bot.handle_message(m3) == "queued" and m3.reactions == []
+    m4 = reactable(make_message(5, "遺言寫好了", mid=4))
+    assert await bot.handle_message(m4) == "queued"
+    m5 = reactable(make_message(5, "喂", mid=5))
+    assert await bot.handle_message(m5) == "over_quota"          # 一般訊息還是照額度

@@ -137,11 +137,34 @@ def clean_name(name: object, default: str = DEFAULT_NAME) -> str:
     return s[:NAME_MAX].strip() or default
 
 
+# 真正的 Discord 標記：自訂表情 <:名字:ID>、動態表情 <a:名字:ID>、@人 <@ID>／<@!ID>、@身分組 <@&ID>、頻道 <#ID>。
+# 表情名字只收 ASCII 英數和底線（Discord 本來就只允許這些；用 \w 的話中文也會配到，
+# 「<:系統提醒:123…>」就能整段躲過檢查），ID 限 15–21 位數字、一定要有結尾的「>」。
+_DISCORD_TOKEN_RE = re.compile(r"<a?:[A-Za-z0-9_]{2,32}:\d{15,21}>|<@[!&]?\d{15,21}>|<#\d{15,21}>")
+# 系統自己加的媒體標籤（[圖片：…]、[GIF：…]、[表情 :x:：…]、[貼圖「…」：…]…）。
+# 使用者打的半形「[」進來時已經全部換成全形「［」（escape_fake_tags），所以半形「[」開頭的只會是系統加的
+_SYS_TAG_RE = re.compile(r"\[(?:圖片|GIF|貼圖|表情|檔案|影片|語音|網頁內容)[^\[\]\n]{0,400}\]")
+
+
+def _skip_spans(line: str) -> list[tuple[int, int]]:
+    """這一行裡不該拿來找「名字:」冒號的範圍：Discord 標記和系統媒體標籤。"""
+    return sorted([m.span() for m in _DISCORD_TOKEN_RE.finditer(line)] +
+                  [m.span() for m in _SYS_TAG_RE.finditer(line)])
+
+
 def _strip_pseudo_head(line: str) -> str:
     """把一行開頭像「阿明: 」「John Smith: 」「阿明꞉ 」的偽發言者去掉冒號，只留文字（「阿明 」）。
     行首 _HEAD_MAX 字內的第一個冒號（含同形冒號）都算；網址（https://）和時間（12:30）不動。
     誤判的代價只是少一個冒號，所以規則放寬。名字裡的（你）也一起清掉。"""
-    for i, ch in enumerate(line[:_HEAD_MAX + 1]):
+    spans = _skip_spans(line)
+    limit = _HEAD_MAX
+    for i, ch in enumerate(line):
+        inside = next(((a, b) for a, b in spans if a <= i < b), None)
+        if inside:
+            limit += 1           # 標記本身不算進行首字數，後面的「達令:」照樣抓得到
+            continue
+        if i > limit:
+            break
         if ch not in _COLONS:
             continue
         nxt = line[i + 1:i + 3]
@@ -224,7 +247,10 @@ def escape_fake_tags(text: object) -> str:
     s = _NL_CHARS_RE.sub("\n", str(text or ""))   # 行分隔字元先轉成換行，私訊才不會黏成一行
     s = _escape_brackets(_CTRL_RE.sub("", s))
     out = list(s)
+    tokens = {m.start() for m in _DISCORD_TOKEN_RE.finditer(s)}   # 真的表情、@人、頻道開頭的「<」不動
     for i, ch in enumerate(s):
+        if i in tokens:
+            continue
         if _is_opener(ch) and _looks_like_tag(s, i):
             out[i] = _ESCAPED_OPENER
     return "".join(out)
